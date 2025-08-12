@@ -129,78 +129,164 @@ const Charts = {
         `;
     },
 
-    generateProjectsChart: () => {
-        const transactions = Dashboard.userData.transactions || [];
-        const projectsChart = document.getElementById('projectsChart');
-       
-        projectsChart.innerHTML = '';
+ generateProjectsChart: () => {
+    const transactions = Dashboard.userData.transactions || [];
+    const progress = Dashboard.userData.progress || [];
+    const projectsChart = document.getElementById('projectsChart');
+   
+    projectsChart.innerHTML = '';
+    
+    // Get actual project data from progress table where type is 'project'
+    const projectProgress = progress.filter(p => p.object?.type === 'project');
+    
+    if (projectProgress.length === 0) {
+        projectsChart.innerHTML = '<text x="200" y="125" text-anchor="middle" class="fill-gray-500 dark:fill-gray-400">No project data available</text>';
+        return;
+    }
+
+    // Create a map to group XP by project path (more reliable than name matching)
+    const projectXPMap = new Map();
+    
+    projectProgress.forEach(project => {
+        const projectName = project.object.name;
+        const projectPath = project.path;
         
-        const projectTransactions = transactions
-            .filter(t => t.path.includes('bh-module') || (t.path.includes('project') && !t.path.includes('piscine')))
-            .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
-            .slice(0, 12);
+        // Find all XP transactions that match this exact project path
+        const relatedTransactions = transactions.filter(t => 
+            t.type === 'xp' && t.path === projectPath
+        );
+        
+        if (relatedTransactions.length > 0) {
+            const totalXP = relatedTransactions.reduce((sum, t) => sum + (t.amount || 0), 0);
+            const latestDate = Math.max(...relatedTransactions.map(t => new Date(t.createdAt).getTime()));
+            
+            // Only add projects with XP > 0
+            if (totalXP > 0) {
+                projectXPMap.set(projectPath, {
+                    name: projectName,
+                    xp: totalXP,
+                    date: new Date(latestDate),
+                    path: projectPath
+                });
+            }
+        }
+    });
 
-        if (projectTransactions.length === 0) {
-            projectsChart.innerHTML = '<text x="200" y="125" text-anchor="middle" class="fill-gray-500 dark:fill-gray-400">No project XP data available</text>';
-            return;
+    // If no projects found with XP transactions matching paths, 
+    // try a broader approach using project names
+    if (projectXPMap.size === 0) {
+        projectProgress.forEach(project => {
+            const projectName = project.object.name;
+            const projectPath = project.path;
+            
+            // Find transactions that contain the project name in the path
+            const relatedTransactions = transactions.filter(t => 
+                t.type === 'xp' && (
+                    t.path.includes(projectName.toLowerCase()) ||
+                    t.path.includes(projectName)
+                )
+            );
+            
+            if (relatedTransactions.length > 0) {
+                const totalXP = relatedTransactions.reduce((sum, t) => sum + (t.amount || 0), 0);
+                const latestDate = Math.max(...relatedTransactions.map(t => new Date(t.createdAt).getTime()));
+                
+                if (totalXP > 0) {
+                    projectXPMap.set(projectPath, {
+                        name: projectName,
+                        xp: totalXP,
+                        date: new Date(latestDate),
+                        path: projectPath
+                    });
+                }
+            }
+        });
+    }
+
+    // Convert to array and sort by date (newest first), then take latest 12
+    let projectsArray = Array.from(projectXPMap.values())
+        .sort((a, b) => b.date - a.date)
+        .slice(0, 12);
+
+    if (projectsArray.length === 0) {
+        projectsChart.innerHTML = '<text x="200" y="125" text-anchor="middle" class="fill-gray-500 dark:fill-gray-400">No project XP data available</text>';
+        return;
+    }
+
+    // Keep chronological order for display (oldest to newest from left to right)
+    projectsArray.reverse();
+
+    const width = 500;
+    const height = 300;
+    const margin = { top: 30, right: 30, bottom: 100, left: 80 };
+    const chartWidth = width - margin.left - margin.right;
+    const chartHeight = height - margin.top - margin.bottom;
+
+    const maxXP = Math.max(...projectsArray.map(p => p.xp));
+    const barWidth = chartWidth / projectsArray.length;
+
+    // Create grid lines with better spacing
+    const gridLines = [];
+    const gridSteps = 5;
+    for (let i = 0; i <= gridSteps; i++) {
+        const y = margin.top + (chartHeight / gridSteps) * i;
+        const value = Math.round(maxXP - (maxXP / gridSteps) * i);
+        gridLines.push(`
+            <line x1="${margin.left}" y1="${y}" x2="${width - margin.right}" y2="${y}" 
+                  stroke="currentColor" stroke-opacity="0.1" class="text-gray-400" />
+            <text x="${margin.left - 10}" y="${y + 5}" text-anchor="end" 
+                  class="text-xs fill-gray-500 dark:fill-gray-400">${value.toLocaleString()}</text>
+        `);
+    }
+
+    const bars = projectsArray.map((project, i) => {
+        const x = margin.left + (i * barWidth) + (barWidth * 0.1);
+        const barHeight = maxXP > 0 ? (project.xp / maxXP) * chartHeight : 0;
+        const y = margin.top + chartHeight - barHeight;
+        const actualBarWidth = barWidth * 0.8;
+
+        // Better project name formatting
+        let displayName = project.name;
+        // Remove common prefixes and clean up the name
+        displayName = displayName.replace(/^(group|project|exercise|quest|raid|challenge)[-_\s]/i, '');
+        
+        // Split camelCase and kebab-case
+        displayName = displayName.replace(/([a-z])([A-Z])/g, '$1 $2');
+        displayName = displayName.replace(/[-_]/g, ' ');
+        
+        // Capitalize words
+        displayName = displayName.split(' ').map(word => 
+            word.charAt(0).toUpperCase() + word.slice(1).toLowerCase()
+        ).join(' ');
+        
+        // Truncate if too long
+        if (displayName.length > 12) {
+            displayName = displayName.substring(0, 10) + '...';
         }
 
-        projectTransactions.reverse();
-
-        const width = 500;
-        const height = 300;
-        const margin = { top: 30, right: 30, bottom: 100, left: 80 };
-        const chartWidth = width - margin.left - margin.right;
-        const chartHeight = height - margin.top - margin.bottom;
-
-        const maxXP = Math.max(...projectTransactions.map(t => t.amount || 0));
-        const barWidth = chartWidth / projectTransactions.length;
-
-        const gridLines = [];
-        for (let i = 0; i <= 4; i++) {
-            const y = margin.top + (chartHeight / 4) * i;
-            const value = Math.round(maxXP - (maxXP / 4) * i);
-            gridLines.push(`
-                <line x1="${margin.left}" y1="${y}" x2="${width - margin.right}" y2="${y}" 
-                      stroke="currentColor" stroke-opacity="0.1" class="text-gray-400" />
-                <text x="${margin.left - 10}" y="${y + 5}" text-anchor="end" 
-                      class="text-xs fill-gray-500 dark:fill-gray-400">${value}</text>
-            `);
-        }
-
-        const bars = projectTransactions.map((t, i) => {
-            const x = margin.left + (i * barWidth) + (barWidth * 0.1);
-            const barHeight = maxXP > 0 ? ((t.amount || 0) / maxXP) * chartHeight : 0;
-            const y = margin.top + chartHeight - barHeight;
-            const actualBarWidth = barWidth * 0.8;
-
-            const pathParts = t.path.split('/');
-            const projectName = pathParts[pathParts.length - 1];
-            const shortName = projectName.length > 8 ? projectName.substring(0, 8) + '...' : projectName;
-
-            return `
-                <rect x="${x}" y="${y}" width="${actualBarWidth}" height="${barHeight}" 
-                      fill="url(#projectGradient)" class="chart-bar" style="animation-delay: ${i * 0.1}s" />
-                <text x="${x + actualBarWidth/2}" y="${height - 45}" text-anchor="middle" 
-                      class="text-xs fill-gray-600 dark:fill-gray-400" transform="rotate(-45 ${x + actualBarWidth/2} ${height - 45})">${shortName}</text>
-                <text x="${x + actualBarWidth/2}" y="${y - 5}" text-anchor="middle" 
-                      class="text-xs fill-gray-700 dark:fill-gray-300">${t.amount || 0}</text>
-            `;
-        }).join('');
-
-        projectsChart.innerHTML = `
-            <defs>
-                <linearGradient id="projectGradient" x1="0%" y1="0%" x2="0%" y2="100%">
-                    <stop offset="0%" style="stop-color:#10b981;stop-opacity:1" />
-                    <stop offset="100%" style="stop-color:#059669;stop-opacity:1" />
-                </linearGradient>
-            </defs>
-            ${gridLines.join('')}
-            ${bars}
-            <text x="${width/2}" y="${height - 5}" text-anchor="middle" class="text-sm fill-gray-600 dark:fill-gray-400">Latest Projects</text>
-            <text x="15" y="20" text-anchor="middle" class="text-sm fill-gray-600 dark:fill-gray-400" transform="rotate(-90 15 20)">XP</text>
+        return `
+            <rect x="${x}" y="${y}" width="${actualBarWidth}" height="${barHeight}" 
+                  fill="url(#projectGradient)" class="chart-bar" style="animation-delay: ${i * 0.1}s" />
+            <text x="${x + actualBarWidth/2}" y="${height - 45}" text-anchor="middle" 
+                  class="text-xs fill-gray-600 dark:fill-gray-400" transform="rotate(-45 ${x + actualBarWidth/2} ${height - 45})">${displayName}</text>
+            <text x="${x + actualBarWidth/2}" y="${y - 5}" text-anchor="middle" 
+                  class="text-xs fill-gray-700 dark:fill-gray-300">${project.xp.toLocaleString()}</text>
         `;
-    },
+    }).join('');
+
+    projectsChart.innerHTML = `
+        <defs>
+            <linearGradient id="projectGradient" x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" style="stop-color:#10b981;stop-opacity:1" />
+                <stop offset="100%" style="stop-color:#059669;stop-opacity:1" />
+            </linearGradient>
+        </defs>
+        ${gridLines.join('')}
+        ${bars}
+        <text x="${width/2}" y="${height - 5}" text-anchor="middle" class="text-sm fill-gray-600 dark:fill-gray-400">Latest Projects</text>
+        <text x="15" y="20" text-anchor="middle" class="text-sm fill-gray-600 dark:fill-gray-400" transform="rotate(-90 15 20)">XP</text>
+    `;
+},
 
     generateSuccessChart: () => {
         const progress = Dashboard.userData.progress || [];
