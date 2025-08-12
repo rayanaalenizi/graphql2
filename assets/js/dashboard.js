@@ -336,9 +336,15 @@ const Dashboard = {
             }
             
             if (profileData.dateOfBirth || attrsData.dateOfBirth) {
+                const dobValue = profileData.dateOfBirth || attrsData.dateOfBirth;
+                const formattedDob = new Date(dobValue).toLocaleDateString('en-US', {
+                    year: 'numeric',
+                    month: 'long',
+                    day: 'numeric'
+                });
                 additionalInfo.items.push({
                     label: 'Date of Birth',
-                    value: profileData.dateOfBirth || attrsData.dateOfBirth
+                    value: formattedDob
                 });
             }
             
