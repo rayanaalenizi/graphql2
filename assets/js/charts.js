@@ -1,4 +1,29 @@
 const Charts = {
+    init: () => {
+        document.addEventListener('DOMContentLoaded', function() {
+          
+            const token = localStorage.getItem('authToken');
+            if (!token) {
+                window.location.href = 'login.html';
+                return;
+            }
+        
+            Auth.checkExistingLogin();
+           
+            setTimeout(() => {
+                if (Auth.authToken && typeof Dashboard !== 'undefined') {
+                    Dashboard.loadUserData().catch(error => {
+                        console.error('Failed to load dashboard data:', error);
+                        Auth.logout();
+                    });
+                }
+            }, 100);
+        });
+    },
+
+    isMobile: () => {
+        return window.innerWidth < 768;
+    },
    
     generateCharts: () => {
         Charts.generateXPChart();
@@ -6,7 +31,6 @@ const Charts = {
         Charts.generateProjectsChart();
         Charts.generateCategoryChart();
     },
-
 
     createArcPath: (centerX, centerY, radius, startAngle, endAngle) => {
         const startAngleRad = (startAngle - 90) * Math.PI / 180;
@@ -22,7 +46,6 @@ const Charts = {
         return `M ${x1} ${y1} A ${radius} ${radius} 0 ${largeArcFlag} 1 ${x2} ${y2}`;
     },
 
- 
     generateXPChart: () => {
         const transactions = Dashboard.userData.transactions || [];
         const xpChart = document.getElementById('xpChart');
@@ -195,7 +218,7 @@ const Charts = {
         
         const uniqueProjects = Array.from(projectMap.values());
         if (uniqueProjects.length === 0) {
-            successChart.innerHTML = '<text x="125" y="125" text-anchor="middle" class="fill-gray-500 dark:fill-gray-400">No project data</text>';
+            successChart.innerHTML = '<text x="200" y="160" text-anchor="middle" class="fill-gray-500 dark:fill-gray-400">No project data</text>';
             return;
         }
 
@@ -204,38 +227,45 @@ const Charts = {
         const total = passed + failed;
 
         if (total === 0) {
-            successChart.innerHTML = '<text x="125" y="125" text-anchor="middle" class="fill-gray-500 dark:fill-gray-400">No project data</text>';
+            successChart.innerHTML = '<text x="200" y="160" text-anchor="middle" class="fill-gray-500 dark:fill-gray-400">No project data</text>';
             return;
         }
 
         const passedAngle = (passed / total) * 360;
         const failedAngle = (failed / total) * 360;
 
-        const radius = 90;
-        const centerX = 125;
-        const centerY = 125;
+        // Responsive positioning
+        const isMobile = Charts.isMobile();
+        const radius = isMobile ? 60 : 80;
+        const centerX = isMobile ? 200 : 250;
+        const centerY = isMobile ? 140 : 180;
+        const legendX = isMobile ? 20 : 30;
+        const legendY = isMobile ? 60 : 80;
 
         const passedPath = Charts.createArcPath(centerX, centerY, radius, 0, passedAngle);
         const failedPath = Charts.createArcPath(centerX, centerY, radius, passedAngle, passedAngle + failedAngle);
 
         successChart.innerHTML = `
-            <circle cx="${centerX}" cy="${centerY}" r="${radius}" fill="none" stroke="#8567d4ff" stroke-width="4" />
-            <path d="${passedPath}" fill="none" stroke="#10b981" stroke-width="12" stroke-linecap="round" class="chart-line" />
-            <path d="${failedPath}" fill="none" stroke="#ef4444" stroke-width="12" stroke-linecap="round" class="chart-line" style="animation-delay: 0.5s" />
-            <text x="${centerX}" y="${centerY - 10}" text-anchor="middle" class="text-3xl font-bold fill-gray-900 dark:fill-white">${Math.round((passed/total)*100)}%</text>
+            
+            <!-- Chart circle and arcs -->
+            <circle cx="${centerX}" cy="${centerY}" r="${radius}" fill="none" stroke="#8567d4ff" stroke-width="4" opacity="0.3" />
+            <path d="${passedPath}" fill="none" stroke="#8567d4ff" stroke-width="${isMobile ? 12 : 14}" stroke-linecap="round" class="chart-line" />
+            <path d="${failedPath}" fill="none" stroke="#f75555ff" stroke-width="${isMobile ? 12 : 14}" stroke-linecap="round" class="chart-line" style="animation-delay: 0.5s" />
+            
+            <!-- Center text -->
+            <text x="${centerX}" y="${centerY - 10}" text-anchor="middle" class="${isMobile ? 'text-2xl' : 'text-3xl'} font-bold fill-gray-900 dark:fill-white">${Math.round((passed/total)*100)}%</text>
             <text x="${centerX}" y="${centerY + 15}" text-anchor="middle" class="text-sm fill-gray-600 dark:fill-gray-400">Success Rate</text>
             
             <!-- Legend -->
-            <g transform="translate(30, 30)">
-                <circle cx="0" cy="0" r="5" fill="#10b981" />
-                <text x="12" y="5" class="text-sm fill-gray-600 dark:fill-gray-400">Passed (${passed})</text>
-                <circle cx="0" cy="25" r="5" fill="#ef4444" />
-                <text x="12" y="30" class="text-sm fill-gray-600 dark:fill-gray-400">Failed (${failed})</text>
+            <g transform="translate(${legendX}, ${isMobile ? 240 : legendY})">
+                <circle cx="0" cy="0" r="5" fill="#8567d4ff" />
+                <text x="15" y="5" class="text-sm fill-gray-600 dark:fill-gray-400">Passed (${passed})</text>
+                <circle cx="${isMobile ? 120 : 0}" cy="${isMobile ? 0 : 25}" r="5" fill="#f75555ff" />
+                <text x="${isMobile ? 135 : 15}" y="${isMobile ? 5 : 30}" class="text-sm fill-gray-600 dark:fill-gray-400">Failed (${failed})</text>
             </g>
         `;
     },
 
- 
     generateCategoryChart: () => {
         const transactions = Dashboard.userData.transactions || [];
         const categoryChart = document.getElementById('categoryChart');
@@ -243,7 +273,7 @@ const Charts = {
         categoryChart.innerHTML = '';
         
         if (transactions.length === 0) {
-            categoryChart.innerHTML = '<text x="125" y="125" text-anchor="middle" class="fill-gray-500 dark:fill-gray-400">No XP data available</text>';
+            categoryChart.innerHTML = '<text x="200" y="160" text-anchor="middle" class="fill-gray-500 dark:fill-gray-400">No XP data available</text>';
             return;
         }
 
@@ -260,15 +290,20 @@ const Charts = {
         ].filter(cat => cat.value > 0);
 
         if (categories.length === 0) {
-            categoryChart.innerHTML = '<text x="125" y="125" text-anchor="middle" class="fill-gray-500 dark:fill-gray-400">No category data available</text>';
+            categoryChart.innerHTML = '<text x="200" y="160" text-anchor="middle" class="fill-gray-500 dark:fill-gray-400">No category data available</text>';
             return;
         }
 
         const total = categories.reduce((sum, cat) => sum + cat.value, 0);
-        const radius = 90;
-        const innerRadius = 45;
-        const centerX = 125;
-        const centerY = 125;
+        
+        // Responsive positioning
+        const isMobile = Charts.isMobile();
+        const radius = isMobile ? 60 : 80;
+        const innerRadius = isMobile ? 30 : 40;
+        const centerX = isMobile ? 200 : 250;
+        const centerY = isMobile ? 140 : 180;
+        const legendX = isMobile ? 20 : 30;
+        const legendStartY = isMobile ? 220 : 80;
 
         let currentAngle = 0;
         const arcs = categories.map((cat, i) => {
@@ -305,26 +340,33 @@ const Charts = {
             `;
         }).join('');
 
-       
         const legend = categories.map((cat, i) => {
             const percentage = ((cat.value / total) * 100).toFixed(1);
+            const legendSpacing = isMobile ? 22 : 30;
+            const legendCols = isMobile ? (i % 2) * 170 : 0;
+            const legendRows = isMobile ? Math.floor(i / 2) * 30 : i * legendSpacing;
+            
             return `
-                <g transform="translate(20, ${30 + i * 25})">
-                    <circle cx="0" cy="0" r="6" fill="${cat.color}" />
-                    <text x="15" y="5" class="text-sm fill-gray-600 dark:fill-gray-400">${cat.name}</text>
-                    <text x="15" y="18" class="text-xs fill-gray-500 dark:fill-gray-500">${percentage}% (${cat.value.toLocaleString()})</text>
+                <g transform="translate(${legendX + legendCols}, ${legendStartY + legendRows})">
+                    <circle cx="0" cy="0" r="5" fill="${cat.color}" />
+                    <text x="15" y="3" class="text-sm fill-gray-600 dark:fill-gray-400">${cat.name}</text>
+                    <text x="15" y="16" class="text-xs fill-gray-500 dark:fill-gray-500">${percentage}%</text>
                 </g>
             `;
         }).join('');
 
         categoryChart.innerHTML = `
+        <!-- Chart -->
             ${arcs}
             <text x="${centerX}" y="${centerY - 5}" text-anchor="middle" class="text-lg font-bold fill-gray-900 dark:fill-white">XP</text>
             <text x="${centerX}" y="${centerY + 15}" text-anchor="middle" class="text-sm fill-gray-600 dark:fill-gray-400">Breakdown</text>
+            
+            <!-- Legend -->
             ${legend}
         `;
     }
 };
 
+Charts.init();
 
 window.Charts = Charts;
