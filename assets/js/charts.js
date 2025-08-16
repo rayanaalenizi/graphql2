@@ -30,6 +30,7 @@ const Charts = {
         Charts.generateSuccessChart();
         Charts.generateProjectsChart();
         Charts.generateCategoryChart();
+        Charts.generateProjectsList();
     },
 
     createArcPath: (centerX, centerY, radius, startAngle, endAngle) => {
@@ -129,6 +130,82 @@ const Charts = {
         `;
     },
 
+    generateProjectsList: () => {
+    const progress = Dashboard.userData.progress || [];
+    const progressList = document.getElementById('progressList');
+    
+    if (!progressList) {
+        console.error('progressList element not found');
+        return;
+    }
+    
+    progressList.innerHTML = '';
+    
+    if (progress.length === 0) {
+        progressList.innerHTML = `
+            <div class="text-center py-8 text-gray-500 dark:text-gray-400">
+                No project data available
+            </div>
+        `;
+        return;
+    }
+    
+    // Sort by date (newest first) and take recent items
+    const sortedProgress = progress
+        .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+        .slice(0, 50); // Show last 50 items
+    
+    const projectItems = sortedProgress.map(item => {
+        const grade = item.grade !== null && item.grade !== undefined 
+            ? parseFloat(item.grade).toFixed(2) 
+            : '0.00';
+        const isPass = item.grade !== null && item.grade >= 1;
+        const statusColor = isPass ? 'bg-green-500' : 'bg-red-500';
+        const gradeColor = isPass ? 'text-green-500' : 'text-red-500';
+        
+        // Format date
+        const date = new Date(item.createdAt);
+        const formattedDate = date.toLocaleDateString('en-US', {
+            month: 'numeric',
+            day: 'numeric',
+            year: 'numeric'
+        }) + ' at ' + date.toLocaleTimeString('en-US', {
+            hour: 'numeric',
+            minute: '2-digit',
+            hour12: true
+        });
+        
+        // Get project details
+        const projectName = item.object?.name || 'Unknown';
+        const projectType = item.object?.type || 'unknown';
+        const projectId = item.object?.id || item.id || 'N/A';
+        
+        return `
+            <div class="bg-gray-800 rounded-lg p-4 border border-gray-700 hover:border-gray-600 transition-colors">
+                <div class="flex items-center justify-between">
+                    <div class="flex items-center space-x-3">
+                        <div class="w-3 h-3 rounded-full ${statusColor}"></div>
+                        <div>
+                            <h3 class="text-white font-medium">${projectName}</h3>
+                            <p class="text-blue-400 text-sm">${projectType}</p>
+                            <p class="text-gray-400 text-sm">ID: ${projectId}</p>
+                        </div>
+                    </div>
+                    <div class="text-right">
+                        <div class="${gradeColor} text-lg font-bold">${grade}</div>
+                        <div class="text-gray-400 text-sm">Grade</div>
+                    </div>
+                </div>
+                <div class="mt-2 text-gray-400 text-sm">
+                    <div>${item.path}</div>
+                    <div>${formattedDate}</div>
+                </div>
+            </div>
+        `;
+    }).join('');
+    
+    progressList.innerHTML = projectItems;
+},
  generateProjectsChart: () => {
     const transactions = Dashboard.userData.transactions || [];
     const progress = Dashboard.userData.progress || [];
