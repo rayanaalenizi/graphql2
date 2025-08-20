@@ -3,7 +3,7 @@ const Dashboard = {
 
     loadUserData: async () => {
         try {
-            console.log('Loading user data...');
+            console.log('=== STARTING DATA LOAD ===');
             
             const userId = Auth.currentUser['https://hasura.io/jwt/claims']['x-hasura-user-id'];
             console.log('User ID from JWT:', userId);
@@ -20,9 +20,7 @@ const Dashboard = {
                     }
                 }
             `;
-            console.log('Executing user query...');
             const userResult = await Auth.client.query(userQuery, { userId: parseInt(userId) });
-            console.log('User result:', userResult);
             Dashboard.userData.user = userResult.user[0];
 
             const transactionQuery = `
@@ -40,9 +38,7 @@ const Dashboard = {
                     }
                 }
             `;
-            console.log('Executing transaction query...');
             const transactionResult = await Auth.client.query(transactionQuery, { userId: parseInt(userId) });
-            console.log('Transaction result:', transactionResult);
             Dashboard.userData.transactions = transactionResult.transaction;
 
             const progressQuery = `
@@ -65,9 +61,7 @@ const Dashboard = {
                     }
                 }
             `;
-            console.log('Executing progress query with userId:', parseInt(userId));
             const progressResult = await Auth.client.query(progressQuery, { userId: parseInt(userId) });
-            console.log('Progress result:', progressResult);
             Dashboard.userData.progress = progressResult.progress;
 
             const resultQuery = `
@@ -85,25 +79,14 @@ const Dashboard = {
                     }
                 }
             `;
-            console.log('Executing result query...');
             const resultResult = await Auth.client.query(resultQuery, { userId: parseInt(userId) });
-            console.log('Result result:', resultResult);
             Dashboard.userData.results = resultResult.result;
 
-            const auditQuery = `
-                query($userId: Int!) {
-                    audit(where: {auditorId: {_eq: $userId}}) {
-                        id
-                        grade
-                        createdAt
-                        groupId
-                    }
-                }
-            `;
-            console.log('Executing audit query...');
-            const auditResult = await Auth.client.query(auditQuery, { userId: parseInt(userId) });
-            console.log('Audit result:', auditResult);
-            Dashboard.userData.audits = auditResult.audit;
+            // Look for audit data in transactions
+            const auditTransactions = Dashboard.userData.transactions.filter(t => 
+                t.type === 'down' || t.type === 'up'
+            );
+            Dashboard.userData.audits = auditTransactions;
 
             const groupQuery = `
                 query($userId: Int!) {
@@ -122,9 +105,7 @@ const Dashboard = {
                     }
                 }
             `;
-            console.log('Executing group query...');
             const groupResult = await Auth.client.query(groupQuery, { userId: parseInt(userId) });
-            console.log('Group result:', groupResult);
             Dashboard.userData.groups = groupResult.group_user;
 
             const eventQuery = `
@@ -146,9 +127,7 @@ const Dashboard = {
                     }
                 }
             `;
-            console.log('Executing event query...');
             const eventResult = await Auth.client.query(eventQuery, { userId: parseInt(userId) });
-            console.log('Event result:', eventResult);
             Dashboard.userData.events = eventResult.event_user;
 
             Dashboard.updateProfile();
@@ -168,58 +147,281 @@ const Dashboard = {
         const progress = Dashboard.userData.progress || [];
         const results = Dashboard.userData.results || [];
 
-       
-        document.getElementById('userNameHeader').textContent = user.login;
-       
-        document.getElementById('userName').textContent = user.login;
-        document.getElementById('userLogin').textContent = `@${user.login} (ID: ${user.id})`;
-        document.getElementById('userAvatar').textContent = user.login.charAt(0).toUpperCase();
-        document.getElementById('userJoinDate').textContent = `Joined ${new Date(user.createdAt).toLocaleDateString()}`;
+let profileData = {};
+let attrsData = {};
 
+try {
+    if (user.profile && typeof user.profile === 'string') {
+        profileData = JSON.parse(user.profile);
+    } else if (user.profile && typeof user.profile === 'object') {
+        profileData = user.profile;
+    }
+} catch (e) {
+    console.log('Could not parse profile data:', e);
+}
+
+try {
+    if (user.attrs && typeof user.attrs === 'string') {
+        attrsData = JSON.parse(user.attrs);
+    } else if (user.attrs && typeof user.attrs === 'object') {
+        attrsData = user.attrs;
+    }
+} catch (e) {
+    console.log('Could not parse attrs data:', e);
+}
+
+document.getElementById('userNameHeader').textContent = user.login;
+document.getElementById('userName').textContent = user.login;
+document.getElementById('userLogin').textContent = `@${user.login} (ID: ${user.id})`;
+document.getElementById('userAvatar').textContent = user.login.charAt(0).toUpperCase();
+document.getElementById('userJoinDate').textContent = `Joined ${new Date(user.createdAt).toLocaleDateString()}`;
+
+const profileHeaderDetails = document.getElementById('profileHeaderDetails');
+if (profileHeaderDetails) {
+    const completedProgress = progress.filter(p => p.isDone).length;
+    const totalEvents = Dashboard.userData.events?.length || 0;
+    const totalGroups = Dashboard.userData.groups?.length || 0;
+    
+    let detailsHTML = '<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 mt-4">';
+    
+    detailsHTML += `
+        <div class="space-y-2">
+            <h4 class="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-2 flex items-center">
+                <span class="mr-2">📧</span>Contact Information
+            </h4>
+            <div class="space-y-1">
+                <div class="text-sm">
+                    <span class="text-gray-600 dark:text-gray-400">Email:</span>
+                    <span class="text-gray-900 dark:text-white ml-2 font-medium">${profileData.email || attrsData.email || 'Not provided'}</span>
+                </div>
+                <div class="text-sm">
+                    <span class="text-gray-600 dark:text-gray-400">Campus:</span>
+                    <span class="text-gray-900 dark:text-white ml-2 font-medium">${user.campus || 'Not specified'}</span>
+                </div>
+                ${profileData.phone || attrsData.phone ? `
+                <div class="text-sm">
+                    <span class="text-gray-600 dark:text-gray-400">Phone:</span>
+                    <span class="text-gray-900 dark:text-white ml-2 font-medium">${profileData.phone || attrsData.phone}</span>
+                </div>
+                ` : ''}
+            </div>
+        </div>
+    `;
+    
+    // Personal Information Column (if available)
+    if (profileData.firstName || profileData.lastName || profileData.dateOfBirth || attrsData.dateOfBirth || profileData.address || attrsData.address) {
+        detailsHTML += `
+            <div class="space-y-2">
+                <h4 class="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-2 flex items-center">
+                    <span class="mr-2">👤</span>Personal Information
+                </h4>
+                <div class="space-y-1">
+                    ${profileData.firstName || profileData.lastName ? `
+                    <div class="text-sm">
+                        <span class="text-gray-600 dark:text-gray-400">Full Name:</span>
+                        <span class="text-gray-900 dark:text-white ml-2 font-medium">${(profileData.firstName || '') + ' ' + (profileData.lastName || '')}</span>
+                    </div>
+                    ` : ''}
+                    ${profileData.dateOfBirth || attrsData.dateOfBirth ? `
+                    <div class="text-sm">
+                        <span class="text-gray-600 dark:text-gray-400">Date of Birth:</span>
+                        <span class="text-gray-900 dark:text-white ml-2 font-medium">${new Date(profileData.dateOfBirth || attrsData.dateOfBirth).toLocaleDateString('en-US', {
+                            year: 'numeric',
+                            month: 'long',
+                            day: 'numeric'
+                        })}</span>
+                    </div>
+                    ` : ''}
+                    ${profileData.address || attrsData.address ? `
+                    <div class="text-sm">
+                        <span class="text-gray-600 dark:text-gray-400">Address:</span>
+                        <span class="text-gray-900 dark:text-white ml-2 font-medium">${profileData.address || attrsData.address}</span>
+                    </div>
+                    ` : ''}
+                </div>
+            </div>
+        `;
+    }
+    
+    detailsHTML += '</div>';
+    profileHeaderDetails.innerHTML = detailsHTML;
+} else {
+    console.log('profileHeaderDetails element not found - add <div id="profileHeaderDetails"></div> to your HTML');
+}
         const totalXP = transactions.reduce((sum, t) => sum + (t.amount || 0), 0);
         
-        const projectMap = new Map();
-        progress.filter(p => p.object?.type === 'project').forEach(p => {
-            const projectName = p.object.name;
-            if (!projectMap.has(projectName) || new Date(p.createdAt) > new Date(projectMap.get(projectName).createdAt)) {
-                projectMap.set(projectName, p);
+        const projectStats = (() => {
+            console.log('=== UPDATED PROJECT ANALYSIS ===');
+            
+            // Get all projects first
+            const allProjects = progress.filter(p => p.object?.type === 'project');
+            console.log('All projects found:', allProjects.length);
+            
+            // Filter out only piscine exercises, but keep actual projects
+            const actualProjects = allProjects.filter(p => {
+                // Must have proper object data
+                if (!p.object || !p.object.name) return false;
+                
+                // EXCLUDE only piscine exercises specifically
+                if (p.path && (
+                    p.path.includes('piscine-js/node/') || 
+                    p.path.includes('piscine-go/') ||
+                    p.path.includes('bh-piscine/')
+                )) return false;
+                
+                // EXCLUDE exercises in the name
+                if (p.object.name.toLowerCase().includes('exercise')) return false;
+                
+                return true;
+            });
+            
+            console.log('Actual projects after filtering:', actualProjects.length);
+            
+            if (actualProjects.length === 0) {
+                console.log('❌ NO ACTUAL PROJECTS FOUND');
+                return { passed: 0, failed: 0, total: 0 };
             }
-        });
-        
-        const uniqueProjects = Array.from(projectMap.values());
-        const passedProjects = uniqueProjects.filter(p => p.grade >= 1).length;
-        const failedProjects = uniqueProjects.filter(p => p.grade < 1 && p.grade !== null).length;
-        
-        const passedResults = results.filter(r => r.grade >= 1).length;
-        const totalResults = results.length;
-        const auditRatio = totalResults > 0 ? (passedResults / totalResults).toFixed(2) : '0.00';
+            
+            // Log all actual projects to debug
+            actualProjects.forEach((p, index) => {
+                console.log(`Project ${index + 1}: "${p.object.name}" - Grade: ${p.grade} - Path: ${p.path}`);
+            });
+            
+            // Get unique projects (latest attempt only)
+            const projectMap = new Map();
+            actualProjects.forEach(p => {
+                const projectName = p.object.name;
+                if (!projectMap.has(projectName) || 
+                    new Date(p.createdAt) > new Date(projectMap.get(projectName).createdAt)) {
+                    projectMap.set(projectName, p);
+                }
+            });
+            
+            const uniqueProjects = Array.from(projectMap.values());
+            console.log('Unique projects after grouping:', uniqueProjects.length);
+            
+            // Count passed and failed - handle all grade cases
+            let passedCount = 0;
+            let failedCount = 0;
+            
+            uniqueProjects.forEach(p => {
+                // Handle different grade formats
+                if (p.grade === null || p.grade === undefined) {
+                    // No grade means failed
+                    failedCount++;
+                    console.log(`❌ FAILED (no grade): ${p.object.name}`);
+                } else {
+                    const grade = parseFloat(p.grade);
+                    if (isNaN(grade)) {
+                        failedCount++;
+                        console.log(`❌ FAILED (invalid grade): ${p.object.name} (grade: ${p.grade})`);
+                    } else if (grade >= 1) {
+                        passedCount++;
+                        console.log(`✅ PASSED: ${p.object.name} (grade: ${grade})`);
+                    } else {
+                        failedCount++;
+                        console.log(`❌ FAILED: ${p.object.name} (grade: ${grade})`);
+                    }
+                }
+            });
+            
+            console.log('=== FINAL PROJECT SUMMARY ===');
+            console.log(`Passed: ${passedCount}`);
+            console.log(`Failed: ${failedCount}`);
+            console.log(`Total: ${passedCount + failedCount}`);
+            
+            return { 
+                passed: passedCount, 
+                failed: failedCount, 
+                total: passedCount + failedCount
+            };
+        })();
+
+        const auditRatio = (() => {
+            const auditTransactions = transactions.filter(t => 
+                t.type === 'down' || t.type === 'up'
+            );
+            
+            if (auditTransactions.length === 0) {
+                return { 
+                    ratio: 0, 
+                    doneBytes: 0, 
+                    receivedBytes: 0, 
+                    doneFormatted: '0 B', 
+                    receivedFormatted: '0 B' 
+                };
+            }
+            
+            const doneBytes = auditTransactions
+                .filter(t => t.type === 'up')
+                .reduce((sum, t) => sum + Math.abs(t.amount || 0), 0);
+                
+            const receivedBytes = auditTransactions
+                .filter(t => t.type === 'down')
+                .reduce((sum, t) => sum + Math.abs(t.amount || 0), 0);
+            
+            let ratio = 0;
+            if (receivedBytes > 0) {
+                ratio = doneBytes / receivedBytes;
+            }
+            
+            if (isNaN(ratio) || !isFinite(ratio)) {
+                ratio = 0;
+            }
+            
+            const doneFormatted = Utils.formatBytes(doneBytes);
+            const receivedFormatted = Utils.formatBytes(receivedBytes);
+            
+            return {
+                ratio: ratio,
+                doneBytes: doneBytes,
+                receivedBytes: receivedBytes,
+                doneFormatted: doneFormatted,
+                receivedFormatted: receivedFormatted
+            };
+        })();
 
         const goXP = transactions.filter(t => t.path.includes('bh-piscine') && !t.path.includes('piscine-js')).reduce((sum, t) => sum + (t.amount || 0), 0);
         const jsXP = transactions.filter(t => t.path.includes('piscine-js')).reduce((sum, t) => sum + (t.amount || 0), 0);
         const projectXP = transactions.filter(t => t.path.includes('bh-module')).reduce((sum, t) => sum + (t.amount || 0), 0);
 
-        document.getElementById('totalXP').textContent = totalXP.toLocaleString();
-        document.getElementById('passedProjects').textContent = passedProjects;
-        document.getElementById('failedProjects').textContent = failedProjects;
-        document.getElementById('auditRatio').textContent = auditRatio;
+        document.getElementById('totalXP').textContent = Utils.formatNumber(totalXP);
+        document.getElementById('passedProjects').textContent = projectStats.passed;
+        document.getElementById('failedProjects').textContent = projectStats.failed;
+        
+        document.getElementById('auditRatio').textContent = (auditRatio.ratio || 0).toFixed(1);
 
-        document.getElementById('xpSummaryTotal').textContent = totalXP.toLocaleString();
-        document.getElementById('xpSummaryGo').textContent = goXP.toLocaleString();
-        document.getElementById('xpSummaryJS').textContent = jsXP.toLocaleString();
-        document.getElementById('xpSummaryProject').textContent = projectXP.toLocaleString();
+        const auditMessageEl = document.getElementById('auditMessage');
+        if (auditMessageEl) {
+            auditMessageEl.style.display = auditRatio.ratio < 1.0 ? 'block' : 'none';
+        }
 
-        Dashboard.populateProfileDetails();
+        const doneProgressBar = document.querySelector('.bg-blue-500');
+        const receivedProgressBar = document.querySelector('.bg-red-500');
+        
+        if (doneProgressBar && receivedProgressBar) {
+            const maxAmount = Math.max(auditRatio.doneBytes, auditRatio.receivedBytes);
+            if (maxAmount > 0) {
+                const donePercent = (auditRatio.doneBytes / maxAmount) * 100;
+                const receivedPercent = (auditRatio.receivedBytes / maxAmount) * 100;
+                
+                doneProgressBar.style.width = `${Math.max(donePercent, 10)}%`;
+                receivedProgressBar.style.width = `${Math.max(receivedPercent, 10)}%`;
+            }
+        }
+
+        document.getElementById('xpSummaryGo').textContent = Utils.formatNumber(goXP);
+        document.getElementById('xpSummaryJS').textContent = Utils.formatNumber(jsXP);
+        document.getElementById('xpSummaryProject').textContent = Utils.formatNumber(projectXP);
+
         Dashboard.populateTransactionsList();
         Dashboard.populateProgressList();
+Dashboard.populateProjectsList(); 
 
-        console.log('=== PROFILE UPDATE ===');
-        console.log('User:', user);
-        console.log(`Total Transactions: ${transactions.length}`);
+        console.log('=== FINAL SUMMARY ===');
         console.log(`Total XP: ${totalXP}`);
-        console.log(`Progress entries: ${progress.length}`);
-        console.log(`Projects - Passed: ${passedProjects}, Failed: ${failedProjects}`);
-        console.log(`Results entries: ${results.length}`);
-        console.log(`Audit ratio: ${auditRatio} (${passedResults}/${totalResults})`);
+        console.log(`Projects - Passed: ${projectStats.passed}, Failed: ${projectStats.failed}`);
+        console.log(`Audit ratio: ${(auditRatio.ratio || 0).toFixed(1)} (${auditRatio.doneFormatted} / ${auditRatio.receivedFormatted})`);
     },
 
     populateProfileDetails: () => {
@@ -274,16 +476,6 @@ const Dashboard = {
                 ]
             },
             {
-                title: 'Activity Summary',
-                icon: '📊',
-                items: [
-                    { label: 'Total Transactions', value: transactions.length.toLocaleString() },
-                    { label: 'Completed Tasks', value: completedProgress.toLocaleString() },
-                    { label: 'Events Participated', value: totalEvents.toLocaleString() },
-                    { label: 'Groups Joined', value: totalGroups.toLocaleString() }
-                ]
-            },
-            {
                 title: 'Latest Activity',
                 icon: '🕒',
                 items: [
@@ -299,10 +491,6 @@ const Dashboard = {
                             `${new Date(latestProgress.createdAt).toLocaleDateString()} - ${latestProgress.object?.name || latestProgress.path.split('/').pop()}` :
                             'No progress'
                     },
-                    { 
-                        label: 'Account Age', 
-                        value: Math.floor((Date.now() - new Date(user.createdAt)) / (1000 * 60 * 60 * 24)) + ' days'
-                    }
                 ]
             }
         ];
@@ -375,6 +563,10 @@ const Dashboard = {
         const transactions = Dashboard.userData.transactions || [];
         const transactionsList = document.getElementById('transactionsList');
         
+        if (!transactionsList) {
+            return;
+        }
+        
         if (transactions.length === 0) {
             transactionsList.innerHTML = '<p class="text-gray-500 dark:text-gray-400 text-center py-4">No transactions found</p>';
             return;
@@ -402,7 +594,7 @@ const Dashboard = {
                         <p class="text-xs text-gray-500 dark:text-gray-500 mt-1">${date} at ${time}</p>
                     </div>
                     <div class="text-right">
-                        <span class="font-bold text-green-600 dark:text-green-400">+${transaction.amount.toLocaleString()}</span>
+                        <span class="font-bold text-green-600 dark:text-green-400">+${Utils.formatNumber(transaction.amount)}</span>
                         <p class="text-xs text-gray-500 dark:text-gray-400">XP</p>
                     </div>
                 </div>
@@ -421,15 +613,124 @@ const Dashboard = {
         });
         
         const activeBtn = document.getElementById(`filter-${type}`);
-        activeBtn.classList.remove('bg-gray-200', 'dark:bg-gray-700', 'text-gray-700', 'dark:text-gray-300');
-        activeBtn.classList.add('active', 'bg-primary-500', 'text-white');
+        if (activeBtn) {
+            activeBtn.classList.remove('bg-gray-200', 'dark:bg-gray-700', 'text-gray-700', 'dark:text-gray-300');
+            activeBtn.classList.add('active', 'bg-primary-500', 'text-white');
+        }
        
         Dashboard.populateProgressList();
     },
-
+populateProjectsList: () => {
+    const progress = Dashboard.userData.progress || [];
+    const projectsList = document.getElementById('projectsList'); 
+    
+    if (!projectsList) {
+        console.log('Projects list element not found');
+        return;
+    }
+    
+    const allProjects = progress.filter(p => p.object?.type === 'project');
+    
+    const actualProjects = allProjects.filter(p => {
+        if (!p.object || !p.object.name) return false;
+        
+        if (p.path && (
+            p.path.includes('piscine-js/node/') || 
+            p.path.includes('piscine-go/') ||
+            p.path.includes('bh-piscine/')
+        )) return false;
+        
+        if (p.object.name.toLowerCase().includes('exercise')) return false;
+        
+        return true;
+    });
+    
+    if (actualProjects.length === 0) {
+        projectsList.innerHTML = '<p class="text-gray-500 dark:text-gray-400 text-center py-4">No projects found</p>';
+        return;
+    }
+    
+    const projectMap = new Map();
+    actualProjects.forEach(p => {
+        const projectName = p.object.name;
+        if (!projectMap.has(projectName) || 
+            new Date(p.createdAt) > new Date(projectMap.get(projectName).createdAt)) {
+            projectMap.set(projectName, p);
+        }
+    });
+    
+    const uniqueProjects = Array.from(projectMap.values());
+    
+    const sortedProjects = uniqueProjects.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    
+    const projectsOverview = document.getElementById('projectsOverview');
+    if (projectsOverview) {
+        projectsOverview.textContent = `Showing ${uniqueProjects.length} actual projects (piscine exercises excluded)`;
+    }
+    
+    projectsList.innerHTML = sortedProjects.map(project => {
+        const date = new Date(project.createdAt).toLocaleDateString();
+        const time = new Date(project.createdAt).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
+        
+        let status = 'FAILED';
+        let statusClass = 'bg-red-500';
+        let gradeDisplay = 'N/A';
+        let gradeClass = 'text-red-600 dark:text-red-400';
+        
+        if (project.grade !== null && project.grade !== undefined) {
+            const grade = parseFloat(project.grade);
+            gradeDisplay = grade.toFixed(2);
+            
+            if (!isNaN(grade) && grade >= 1) {
+                status = 'PASSED';
+                statusClass = 'bg-green-500';
+                gradeClass = 'text-green-600 dark:text-green-400';
+            }
+        }
+        
+        return `
+            <div class="bg-gray-800/50 rounded-lg p-4 border border-gray-700 hover:bg-gray-700/50 transition-colors">
+                <div class="flex items-start justify-between">
+                    <div class="flex items-center space-x-3">
+                        <div class="w-4 h-4 ${statusClass} rounded-full"></div>
+                        <div>
+                            <h3 class="text-lg font-semibold text-white">${project.object.name}</h3>
+                            <p class="text-purple-400 text-sm">Module Project • ID: ${project.id}</p>
+                        </div>
+                    </div>
+                    <div class="text-right">
+                        <div class="flex items-center space-x-2">
+                            <span class="text-2xl">✅</span>
+                            <span class="text-2xl font-bold ${gradeClass}">${gradeDisplay}</span>
+                        </div>
+                        <p class="text-sm text-gray-400">Grade</p>
+                        <p class="text-xs text-green-400 font-semibold">${status}</p>
+                    </div>
+                </div>
+                
+                <div class="mt-3 space-y-1">
+                    <div class="text-sm text-gray-400">
+                        <span class="font-medium">Path:</span>
+                    </div>
+                    <div class="bg-gray-900/50 rounded px-3 py-1">
+                        <code class="text-sm text-gray-300">${project.path}</code>
+                    </div>
+                    <div class="text-sm text-gray-400 mt-2">
+                        <span class="font-medium">Completed:</span>
+                        <span class="float-right">${date} at ${time}</span>
+                    </div>
+                </div>
+            </div>
+        `;
+    }).join('');
+},
     populateProgressList: () => {
         const progress = Dashboard.userData.progress || [];
         const progressList = document.getElementById('progressList');
+        
+        if (!progressList) {
+            return;
+        }
         
         if (progress.length === 0) {
             progressList.innerHTML = '<p class="text-gray-500 dark:text-gray-400 text-center py-4">No progress data found</p>';
