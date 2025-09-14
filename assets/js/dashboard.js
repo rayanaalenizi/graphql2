@@ -8,7 +8,8 @@ const Dashboard = {
             const userId = Auth.currentUser['https://hasura.io/jwt/claims']['x-hasura-user-id'];
             console.log('User ID from JWT:', userId);
 
-            const userQuery = `
+            // Combined query to reduce API calls
+            const mainQuery = `
                 query($userId: Int!) {
                     user(where: {id: {_eq: $userId}}) {
                         id
@@ -18,62 +19,31 @@ const Dashboard = {
                         createdAt
                         campus
                     }
-                }
-            `;
-            const userResult = await Auth.client.query(userQuery, { userId: parseInt(userId) });
-            Dashboard.userData.user = userResult.user[0];
-
-            const transactionQuery = `
-              query($userId: Int!) {
-                transaction(
-                  where: { userId: { _eq: $userId } }
-                  order_by: { createdAt: desc }
-                  limit: 10000
-                ) {
-                  id
-                  type
-                  amount
-                  createdAt
-                  path
-                  attrs
-                  objectId
-                  eventId
-                  campus
-                }
-              }
-            `;
-            const transactionResult = await Auth.client.query(transactionQuery, { userId: parseInt(userId) });
-            Dashboard.userData.transactions = transactionResult.transaction;
-
-            const progressQuery = `
-                query($userId: Int!) {
-                    progress(where: {userId: {_eq: $userId}}) {
+                    
+                    transaction(
+                        where: { 
+                            userId: { _eq: $userId }
+                            type: { _in: ["xp", "up", "down"] }
+                        }
+                        order_by: { createdAt: desc }
+                    ) {
+                        id
+                        type
+                        amount
+                        createdAt
+                        path
+                        objectId
+                    }
+                    
+                    progress(
+                        where: { 
+                            userId: { _eq: $userId }
+                            object: { type: { _in: ["project", "exercise", "exam"] } }
+                        }
+                    ) {
                         id
                         grade
                         isDone
-                        version
-                        createdAt
-                        path
-                        campus
-                        groupId
-                        eventId
-                        object {
-                            name
-                            type
-                            attrs
-                        }
-                    }
-                }
-            `;
-            const progressResult = await Auth.client.query(progressQuery, { userId: parseInt(userId) });
-            Dashboard.userData.progress = progressResult.progress;
-
-            const resultQuery = `
-                query($userId: Int!) {
-                    result(where: {userId: {_eq: $userId}}) {
-                        id
-                        grade
-                        type
                         createdAt
                         path
                         object {
@@ -83,611 +53,221 @@ const Dashboard = {
                     }
                 }
             `;
-            const resultResult = await Auth.client.query(resultQuery, { userId: parseInt(userId) });
-            Dashboard.userData.results = resultResult.result;
 
-            // Audits
-            const auditTransactions = Dashboard.userData.transactions.filter(t =>
-                t.type === 'down' || t.type === 'up'
-            );
-            Dashboard.userData.audits = auditTransactions;
-
-            const groupQuery = `
-                query($userId: Int!) {
-                    group_user(where: {userId: {_eq: $userId}}) {
-                        id
-                        createdAt
-                        group {
-                            id
-                            status
-                            path
-                            object {
-                                name
-                                type
-                            }
-                        }
-                    }
-                }
-            `;
-            const groupResult = await Auth.client.query(groupQuery, { userId: parseInt(userId) });
-            Dashboard.userData.groups = groupResult.group_user;
-
-            const eventQuery = `
-                query($userId: Int!) {
-                    event_user(where: {userId: {_eq: $userId}}) {
-                        id
-                        createdAt
-                        event {
-                            id
-                            createdAt
-                            endAt
-                            path
-                            campus
-                            object {
-                                name
-                                type
-                            }
-                        }
-                    }
-                }
-            `;
-            const eventResult = await Auth.client.query(eventQuery, { userId: parseInt(userId) });
-            Dashboard.userData.events = eventResult.event_user;
+            const result = await Auth.client.query(mainQuery, { userId: parseInt(userId) });
+            
+            Dashboard.userData = {
+                user: result.user[0],
+                transactions: result.transaction,
+                progress: result.progress
+            };
 
             Dashboard.updateProfile();
-            Charts.generateCharts();
+            
+            // Only generate charts if Charts module exists
+            if (typeof Charts !== 'undefined') {
+                Charts.generateCharts();
+            }
 
             console.log('User data loaded successfully');
 
         } catch (error) {
             console.error('Error loading user data:', error);
-            UI.showErrorDialog(`Failed to load profile data: ${error.message}`);
+            if (typeof UI !== 'undefined') {
+                UI.showErrorDialog(`Failed to load profile data: ${error.message}`);
+            }
         }
     },
 
-    updateProfile: () => {
-        const user = Dashboard.userData.user;
+    // Fixed XP calculation - exclude ALL piscine-js individual exercises
+    calculateTotalXP: () => {
         const transactions = Dashboard.userData.transactions || [];
-        const progress = Dashboard.userData.progress || [];
-        const results = Dashboard.userData.results || [];
-
-        let profileData = {};
-        let attrsData = {};
-
-        try {
-            if (user.profile && typeof user.profile === 'string') {
-                profileData = JSON.parse(user.profile);
-            } else if (user.profile && typeof user.profile === 'object') {
-                profileData = user.profile;
+        
+        console.log('=== DETAILED XP DEBUG ===');
+        console.log('Total XP transactions:', transactions.filter(t => t.type === 'xp').length);
+        
+        const validTransactions = [];
+        const excludedTransactions = [];
+        
+        transactions.forEach(t => {
+            if (t.type !== 'xp' || !t.amount) return;
+            
+            const path = (t.path || '').toLowerCase();
+            
+            // EXCLUDE: All piscine-go related transactions
+            if (path.includes('piscine-go') || path.includes('bh-piscine')) {
+                excludedTransactions.push({path: t.path, amount: t.amount, reason: 'piscine-go/bh-piscine'});
+                return;
             }
-        } catch (e) {
-            console.log('Could not parse profile data:', e);
-        }
-
-        try {
-            if (user.attrs && typeof user.attrs === 'string') {
-                attrsData = JSON.parse(user.attrs);
-            } else if (user.attrs && typeof user.attrs === 'object') {
-                attrsData = user.attrs;
+            
+            // EXCLUDE: All individual piscine-js exercises (node/, async/, object/, etc.)
+            if (path.includes('piscine-js/') && 
+                (path.includes('/node/') || 
+                 path.includes('/async/') || 
+                 path.includes('/object/') || 
+                 path.includes('/dom/') || 
+                 path.includes('/call-me-maybe/') || 
+                 path.includes('/time/') || 
+                 path.includes('/find/') || 
+                 path.includes('/loop/'))) {
+                excludedTransactions.push({path: t.path, amount: t.amount, reason: 'piscine-js individual exercise'});
+                return;
             }
-        } catch (e) {
-            console.log('Could not parse attrs data:', e);
-        }
-
-        document.getElementById('userNameHeader').textContent = user.login;
-        document.getElementById('userName').textContent = user.login;
-        document.getElementById('userLogin').textContent = `@${user.login} (ID: ${user.id})`;
-        document.getElementById('userAvatar').textContent = user.login.charAt(0).toUpperCase();
-        document.getElementById('userJoinDate').textContent = `Joined ${new Date(user.createdAt).toLocaleDateString()}`;
-
-        const profileHeaderDetails = document.getElementById('profileHeaderDetails');
-        if (profileHeaderDetails) {
-            let detailsHTML = '<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 mt-4">';
-
-            detailsHTML += `
-                <div class="space-y-2">
-                    <h4 class="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-2 flex items-center">
-                        <span class="mr-2">📧</span>Contact Information
-                    </h4>
-                    <div class="space-y-1">
-                        <div class="text-sm">
-                            <span class="text-gray-600 dark:text-gray-400">Email:</span>
-                            <span class="text-gray-900 dark:text-white ml-2 font-medium">${profileData.email || attrsData.email || 'Not provided'}</span>
-                        </div>
-                        <div class="text-sm">
-                            <span class="text-gray-600 dark:text-gray-400">Campus:</span>
-                            <span class="text-gray-900 dark:text-white ml-2 font-medium">${user.campus || 'Not specified'}</span>
-                        </div>
-                        ${profileData.phone || attrsData.phone ? `
-                        <div class="text-sm">
-                            <span class="text-gray-600 dark:text-gray-400">Phone:</span>
-                            <span class="text-gray-900 dark:text-white ml-2 font-medium">${profileData.phone || attrsData.phone}</span>
-                        </div>
-                        ` : ''}
-                    </div>
-                </div>
-            `;
-
-            if (profileData.firstName || profileData.lastName || profileData.dateOfBirth || attrsData.dateOfBirth || profileData.address || attrsData.address) {
-                detailsHTML += `
-                    <div class="space-y-2">
-                        <h4 class="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-2 flex items-center">
-                            <span class="mr-2">👤</span>Personal Information
-                        </h4>
-                        <div class="space-y-1">
-                            ${profileData.firstName || profileData.lastName ? `
-                            <div class="text-sm">
-                                <span class="text-gray-600 dark:text-gray-400">Full Name:</span>
-                                <span class="text-gray-900 dark:text-white ml-2 font-medium">${(profileData.firstName || '') + ' ' + (profileData.lastName || '')}</span>
-                            </div>
-                            ` : ''}
-                            ${profileData.dateOfBirth || attrsData.dateOfBirth ? `
-                            <div class="text-sm">
-                                <span class="text-gray-600 dark:text-gray-400">Date of Birth:</span>
-                                <span class="text-gray-900 dark:text-white ml-2 font-medium">${new Date(profileData.dateOfBirth || attrsData.dateOfBirth).toLocaleDateString('en-US', {
-                                    year: 'numeric',
-                                    month: 'long',
-                                    day: 'numeric'
-                                })}</span>
-                            </div>
-                            ` : ''}
-                            ${profileData.address || attrsData.address ? `
-                            <div class="text-sm">
-                                <span class="text-gray-600 dark:text-gray-400">Address:</span>
-                                <span class="text-gray-900 dark:text-white ml-2 font-medium">${profileData.address || attrsData.address}</span>
-                            </div>
-                            ` : ''}
-                        </div>
-                    </div>
-                `;
+            
+            // INCLUDE: Main module projects (but not piscine exercises within them)
+            if (path.includes('bh-module/') && !path.includes('piscine-js/')) {
+                validTransactions.push({path: t.path, amount: t.amount, reason: 'bh-module project'});
+                return;
             }
-
-            detailsHTML += '</div>';
-            profileHeaderDetails.innerHTML = detailsHTML;
-        } else {
-            console.log('profileHeaderDetails element not found, add <div id="profileHeaderDetails"></div> to your HTML');
-        }
-
-        // ========================
-        // XP math: match Reboot total
-        // Sum every XP entry that is not an exercise, convert using 1000 bytes per kB,
-        // include duplicates and negative corrections
-        // ========================
-
-        // Map progress by path to classify rows
-        const progressByPath = new Map();
-        for (const p of progress) {
-            const key = (p.path || '').toLowerCase();
-            if (key && !progressByPath.has(key)) progressByPath.set(key, p.object || {});
-        }
-
-        function isExerciseRow(r) {
-            const path = (r.path || '').toLowerCase();
-            const pobj = progressByPath.get(path) || {};
-            const t = (pobj.type || '').toLowerCase();
-            const n = (pobj.name || '').toLowerCase();
-
-            if (t === 'exercise' || t === 'exam') return true;
-            if (n.startsWith('exercise') || n.includes('exercise ' ) || n.includes('exercise-') || n.includes('exercise—')) return true;
-            if (path.includes('/exam/')) return true;
-            // treat piscine per-exercise nodes as exercises
-            if (path.includes('piscine-js/node/') || path.includes('piscine-go/')) return true;
-
-            return false;
-        }
-
-        // Decimal kB conversion to mirror Reboot UI
-        function amountToKB(val) {
-            if (val == null) return 0;
-            if (typeof val === 'number' && Number.isFinite(val)) return val / 1000; // bytes to kB (1000)
-            if (typeof val === 'string') {
-                const m = val.trim().match(/^(-?\d+(?:\.\d+)?)(?:\s*)([KMGT]?B)?$/i);
-                if (!m) return 0;
-                const num = parseFloat(m[1]);
-                const unit = (m[2] || 'B').toUpperCase();
-                const factorKB = {
-                    B: 1 / 1000,
-                    KB: 1,
-                    MB: 1000,
-                    GB: 1000 * 1000,
-                    TB: 1000 * 1000 * 1000
-                }[unit] ?? (1 / 1000);
-                return num * factorKB;
+            
+            // INCLUDE: Main piscine-js completion only (exact path match)
+            if (path === '/bahrain/bh-module/piscine-js') {
+                validTransactions.push({path: t.path, amount: t.amount, reason: 'piscine-js completion'});
+                return;
             }
-            return 0;
-        }
-
-        // All xp rows, include positive and negative, duplicates allowed
-        const xpRowsAll = transactions.filter(t => t.type === 'xp' && t.amount != null);
-
-        // Filter out exercises and exams only
-        const nonExerciseRows = xpRowsAll.filter(r => !isExerciseRow(r));
-
-        // Sum in kB and round to nearest integer like the card
-        const totalXPKB = Math.round(nonExerciseRows.reduce((sum, r) => sum + amountToKB(r.amount), 0));
-
-        // For the small summary badges, keep project-only if you want
-        const projectOnlyRows = nonExerciseRows.filter(r => {
-            const pobj = progressByPath.get((r.path || '').toLowerCase()) || {};
-            const t = (pobj.type || '').toLowerCase();
-            // prefer explicit project tag when we have it
-            if (t === 'project') return true;
-            // fallback heuristic when progress lookup is missing
-            const p = (r.path || '').toLowerCase();
-            if (p.includes('bh-module/')) return true;
-            return false;
-        });
-        const projectXPKB = Math.round(projectOnlyRows.reduce((s, r) => s + amountToKB(r.amount), 0));
-
-        const goXPKB = Math.round(nonExerciseRows
-            .filter(r => r.path?.includes('bh-piscine') && !r.path?.includes('piscine-js'))
-            .reduce((s, r) => s + amountToKB(r.amount), 0));
-
-        const jsXPKB = Math.round(nonExerciseRows
-            .filter(r => r.path?.includes('piscine-js'))
-            .reduce((s, r) => s + amountToKB(r.amount), 0));
-
-        // Render the card total as the non-exercise XP, which matches your ~748 kB
-        document.getElementById('totalXP').textContent = `${Utils.formatNumber(totalXPKB)} kB`;
-        // Optional: show the breakdowns
-        document.getElementById('xpSummaryProject').textContent = Utils.formatNumber(projectXPKB);
-        document.getElementById('xpSummaryGo').textContent = Utils.formatNumber(goXPKB);
-        document.getElementById('xpSummaryJS').textContent = Utils.formatNumber(jsXPKB);
-
-        // ========================
-        // Projects and audits
-        // ========================
-
-        const projectStats = (() => {
-            const allProjects = progress.filter(p => p.object?.type === 'project');
-
-            const actualProjects = allProjects.filter(p => {
-                if (!p.object || !p.object.name) return false;
-                if (p.path && (
-                    p.path.includes('piscine-js/node/') ||
-                    p.path.includes('piscine-go/') ||
-                    p.path.includes('bh-piscine/')
-                )) return false;
-                if (p.object.name.toLowerCase().includes('exercise')) return false;
-                return true;
-            });
-
-            if (actualProjects.length === 0) {
-                return { passed: 0, failed: 0, total: 0 };
+            
+            // INCLUDE: Exam exercises
+            if (path.includes('/exam/')) {
+                validTransactions.push({path: t.path, amount: t.amount, reason: 'exam exercise'});
+                return;
             }
-
-            const projectMap = new Map();
-            actualProjects.forEach(p => {
-                const projectName = p.object.name;
-                if (!projectMap.has(projectName) ||
-                    new Date(p.createdAt) > new Date(projectMap.get(projectName).createdAt)) {
-                    projectMap.set(projectName, p);
-                }
-            });
-
-            const uniqueProjects = Array.from(projectMap.values());
-
-            let passedCount = 0;
-            let failedCount = 0;
-
-            uniqueProjects.forEach(p => {
-                if (p.grade == null) {
-                    failedCount++;
-                } else {
-                    const grade = parseFloat(p.grade);
-                    if (!isNaN(grade) && grade >= 1) passedCount++;
-                    else failedCount++;
-                }
-            });
-
-            return {
-                passed: passedCount,
-                failed: failedCount,
-                total: passedCount + failedCount
-            };
-        })();
-
-        const auditRatio = (() => {
-            const auditTransactions = transactions.filter(t =>
-                t.type === 'down' || t.type === 'up'
-            );
-
-            if (auditTransactions.length === 0) {
-                return {
-                    ratio: 0,
-                    doneBytes: 0,
-                    receivedBytes: 0,
-                    doneFormatted: '0 B',
-                    receivedFormatted: '0 B'
-                };
-            }
-
-            const doneBytes = auditTransactions
-                .filter(t => t.type === 'up')
-                .reduce((sum, t) => sum + Math.abs(t.amount || 0), 0);
-
-            const receivedBytes = auditTransactions
-                .filter(t => t.type === 'down')
-                .reduce((sum, t) => sum + Math.abs(t.amount || 0), 0);
-
-            let ratio = 0;
-            if (receivedBytes > 0) ratio = doneBytes / receivedBytes;
-            if (isNaN(ratio) || !isFinite(ratio)) ratio = 0;
-
-            const doneFormatted = Utils.formatBytes(doneBytes);
-            const receivedFormatted = Utils.formatBytes(receivedBytes);
-
-            return {
-                ratio,
-                doneBytes,
-                receivedBytes,
-                doneFormatted,
-                receivedFormatted
-            };
-        })();
-
-        document.getElementById('passedProjects').textContent = projectStats.passed;
-        document.getElementById('failedProjects').textContent = projectStats.failed;
-
-        document.getElementById('auditRatio').textContent = (auditRatio.ratio || 0).toFixed(1);
-
-        const auditMessageEl = document.getElementById('auditMessage');
-        if (auditMessageEl) {
-            auditMessageEl.style.display = auditRatio.ratio < 1.0 ? 'block' : 'none';
-        }
-
-        const doneProgressBar = document.querySelector('.bg-blue-500');
-        const receivedProgressBar = document.querySelector('.bg-red-500');
-
-        if (doneProgressBar && receivedProgressBar) {
-            const maxAmount = Math.max(auditRatio.doneBytes, auditRatio.receivedBytes);
-            if (maxAmount > 0) {
-                const donePercent = (auditRatio.doneBytes / maxAmount) * 100;
-                const receivedPercent = (auditRatio.receivedBytes / maxAmount) * 100;
-
-                doneProgressBar.style.width = `${Math.max(donePercent, 10)}%`;
-                receivedProgressBar.style.width = `${Math.max(receivedPercent, 10)}%`;
-            }
-        }
-
-        Dashboard.populateTransactionsList();
-        Dashboard.populateProgressList();
-        Dashboard.populateProjectsList();
-
-        console.log('=== FINAL SUMMARY ===');
-        console.log(`Total XP shown (kB, non-exercise, dupes allowed, decimal kB): ${totalXPKB}`);
-    },
-
-    populateProfileDetails: () => {
-        const user = Dashboard.userData.user;
-        const transactions = Dashboard.userData.transactions || [];
-        const progress = Dashboard.userData.progress || [];
-        const events = Dashboard.userData.events || [];
-        const groups = Dashboard.userData.groups || [];
-        const profileDetails = document.getElementById('profileDetails');
-
-        let profileData = {};
-        let attrsData = {};
-
-        try {
-            if (user.profile && typeof user.profile === 'string') {
-                profileData = JSON.parse(user.profile);
-            } else if (user.profile && typeof user.profile === 'object') {
-                profileData = user.profile;
-            }
-        } catch (e) {
-            console.log('Could not parse profile data:', e);
-        }
-
-        try {
-            if (user.attrs && typeof user.attrs === 'string') {
-                attrsData = JSON.parse(user.attrs);
-            } else if (user.attrs && typeof user.attrs === 'object') {
-                attrsData = user.attrs;
-            }
-        } catch (e) {
-            console.log('Could not parse attrs data:', e);
-        }
-
-        const completedProgress = progress.filter(p => p.isDone).length;
-        const totalTransactionTypes = [...new Set(transactions.map(t => t.type))].length;
-        const totalEvents = events.length;
-        const totalGroups = groups.length;
-
-        const latestTransaction = transactions.length > 0 ?
-            transactions.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))[0] : null;
-        const latestProgress = progress.length > 0 ?
-            progress.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))[0] : null;
-
-        const profileCards = [
-            {
-                title: 'Contact Information',
-                icon: '📧',
-                items: [
-                    { label: 'Email', value: profileData.email || attrsData.email || 'Not provided' },
-                    { label: 'GitHub', value: user.login || 'Not linked' },
-                    { label: 'Campus', value: user.campus || 'Not specified' }
-                ]
-            },
-            {
-                title: 'Latest Activity',
-                icon: '🕒',
-                items: [
-                    {
-                        label: 'Last Transaction',
-                        value: latestTransaction ?
-                            `${new Date(latestTransaction.createdAt).toLocaleDateString()} - ${latestTransaction.path.split('/').pop()}` :
-                            'No transactions'
-                    },
-                    {
-                        label: 'Last Progress',
-                        value: latestProgress ?
-                            `${new Date(latestProgress.createdAt).toLocaleDateString()} - ${latestProgress.object?.name || latestProgress.path.split('/').pop()}` :
-                            'No progress'
-                    },
-                ]
-            }
-        ];
-
-        if (profileData || attrsData) {
-            const additionalInfo = {
-                title: 'Additional Information',
-                icon: '👤',
-                items: []
-            };
-
-            if (profileData.firstName || profileData.lastName) {
-                additionalInfo.items.push({
-                    label: 'Full Name',
-                    value: `${profileData.firstName || ''} ${profileData.lastName || ''}`.trim()
-                });
-            }
-
-            if (profileData.phone || attrsData.phone) {
-                additionalInfo.items.push({
-                    label: 'Phone',
-                    value: profileData.phone || attrsData.phone
-                });
-            }
-
-            if (profileData.address || attrsData.address) {
-                additionalInfo.items.push({
-                    label: 'Address',
-                    value: profileData.address || attrsData.address
-                });
-            }
-
-            if (profileData.dateOfBirth || attrsData.dateOfBirth) {
-                const dobValue = profileData.dateOfBirth || attrsData.dateOfBirth;
-                const formattedDob = new Date(dobValue).toLocaleDateString('en-US', {
-                    year: 'numeric',
-                    month: 'long',
-                    day: 'numeric'
-                });
-                additionalInfo.items.push({
-                    label: 'Date of Birth',
-                    value: formattedDob
-                });
-            }
-
-            if (additionalInfo.items.length > 0) {
-                profileCards.push(additionalInfo);
-            }
-        }
-
-              profileDetails.innerHTML = profileCards.map(card => `
-            <div class="bg-white dark:bg-gray-800/50 rounded-lg p-4 border border-gray-200 dark:border-gray-700">
-                <div class="flex items-center space-x-2 mb-3">
-                    <span class="text-2xl">${card.icon}</span>
-                    <h4 class="text-lg font-semibold text-gray-900 dark:text-white">${card.title}</h4>
-                </div>
-                <div class="space-y-2">
-                    ${card.items.map(item => `
-                        <div class="flex justify-between items-center">
-                            <span class="text-sm text-gray-600 dark:text-gray-400">${item.label}</span>
-                            <span class="text-sm font-medium text-gray-900 dark:text-white text-right">${item.value}</span>
-                        </div>
-                    `).join('')}
-                </div>
-            </div>
-         `).join('');
-    },
-
-    populateTransactionsList: () => {
-        const transactions = Dashboard.userData.transactions || [];
-        const transactionsList = document.getElementById('transactionsList');
-
-        if (!transactionsList) {
-            return;
-        }
-
-        if (transactions.length === 0) {
-            transactionsList.innerHTML = '<p class="text-gray-500 dark:text-gray-400 text-center py-4">No transactions found</p>';
-            return;
-        }
-
-        const recentTransactions = [...transactions]
-            .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
-            .slice(0, 10);
-
-        transactionsList.innerHTML = recentTransactions.map(transaction => {
-            const date = new Date(transaction.createdAt).toLocaleDateString();
-            const time = new Date(transaction.createdAt).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
-            const pathParts = transaction.path.split('/');
-            const exercise = pathParts[pathParts.length - 1];
-
-            const amountDisplay = typeof transaction.amount === 'string'
-                ? transaction.amount
-                : Utils.formatBytes(transaction.amount);
-
-     return `
-                <div class="flex items-center justify-between p-3 bg-gray-50 dark:bg-gray-700/50 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors">
-                    <div class="flex-1">
-                        <div class="flex items-center space-x-2">
-                            <div class="w-3 h-3 bg-blue-500 rounded-full"></div>
-                            <span class="font-medium text-gray-900 dark:text-white">${exercise}</span>
-                            <span class="text-xs text-gray-500 dark:text-gray-400">ID: ${transaction.id}</span>
-                        </div>
-                        <p class="text-xs text-gray-600 dark:text-gray-400 mt-1">${transaction.path}</p>
-                        <p class="text-xs text-gray-500 dark:text-gray-500 mt-1">${date} at ${time}</p>
-                    </div>
-                    <div class="text-right">
-                        <span class="font-bold text-green-600 dark:text-green-400">+${amountDisplay}</span>
-                        <p class="text-xs text-gray-500 dark:text-gray-400">XP</p>
-                    </div>
-                </div>
-            `;
-         }).join('');
-    },
-
-    currentFilter: 'all',
-
-    filterProgress: (type) => {
-        Dashboard.currentFilter = type;
-
-        document.querySelectorAll('.filter-btn').forEach(btn => {
-            btn.classList.remove('active', 'bg-primary-500', 'text-white');
-            btn.classList.add('bg-gray-200', 'dark:bg-gray-700', 'text-gray-700', 'dark:text-gray-300');
+            
+            excludedTransactions.push({path: t.path, amount: t.amount, reason: 'other'});
         });
 
-        const activeBtn = document.getElementById(`filter-${type}`);
-        if (activeBtn) {
-            activeBtn.classList.remove('bg-gray-200', 'dark:bg-gray-700', 'text-gray-700', 'dark:text-gray-300');
-            activeBtn.classList.add('active', 'bg-primary-500', 'text-white');
-        }
-
-        Dashboard.populateProgressList();
+        console.log('INCLUDED TRANSACTIONS:');
+        validTransactions.forEach(t => {
+            console.log(`  ${t.reason}: ${t.path} = ${t.amount} bytes`);
+        });
+        
+        console.log('EXCLUDED TRANSACTIONS (first 5):');
+        excludedTransactions.slice(0, 5).forEach(t => {
+            console.log(`  ${t.reason}: ${t.path} = ${t.amount} bytes`);
+        });
+        
+        const totalBytes = validTransactions.reduce((sum, t) => sum + (t.amount || 0), 0);
+        const totalKB = Math.round(totalBytes / 1000);
+        
+        console.log(`Valid transactions: ${validTransactions.length}`);
+        console.log(`Excluded transactions: ${excludedTransactions.length}`);
+        console.log(`Total bytes: ${totalBytes}`);
+        console.log(`Total kB: ${totalKB}`);
+        console.log(`Expected: 748 kB`);
+        console.log(`Difference: ${totalKB - 748} kB`);
+        console.log('=== END DEBUG ===');
+        
+        return totalKB;
     },
 
-    populateProjectsList: () => {
-        const progress = Dashboard.userData.progress || [];
-        const projectsList = document.getElementById('projectsList');
+    // Comprehensive XP breakdown - shows ALL earned XP by category (different from official total)
+    getComprehensiveXPBreakdown: () => {
+        const transactions = Dashboard.userData.transactions || [];
+        
+        const breakdown = {
+            piscineGo: 0,
+            piscineJS: 0,
+            projects: 0,
+            exams: 0
+        };
 
-        if (!projectsList) {
-            console.log('Projects list element not found');
-            return;
+        // Include ALL XP transactions for comprehensive view
+        transactions.forEach(t => {
+            if (t.type !== 'xp' || !t.amount) return;
+            
+            const path = (t.path || '').toLowerCase();
+            const amount = Math.round((t.amount || 0) / 1000); // Convert to kB
+            
+            // Piscine Go - ALL go piscine related XP
+            if (path.includes('piscine-go') || path.includes('bh-piscine')) {
+                breakdown.piscineGo += amount;
+                return;
+            }
+            
+            // Piscine JS - ALL JS piscine related XP (including individual exercises)
+            if (path.includes('piscine-js')) {
+                breakdown.piscineJS += amount;
+                return;
+            }
+            
+            // Exam exercises
+            if (path.includes('/exam/')) {
+                breakdown.exams += amount;
+                return;
+            }
+            
+            // Module projects (everything else in bh-module)
+            if (path.includes('bh-module/')) {
+                breakdown.projects += amount;
+                return;
+            }
+        });
+
+        return breakdown;
+    },
+
+    // Helper function to format numbers with K notation
+    formatNumberShort: (num) => {
+        if (num >= 1000000) {
+            return (num / 1000000).toFixed(1) + 'M';
+        } else if (num >= 1000) {
+            return (num / 1000).toFixed(1) + 'K';
         }
+        return num.toString();
+    },
 
-        const allProjects = progress.filter(p => p.object?.type === 'project');
+    // Get skills distribution data for charts
+    getSkillsDistribution: () => {
+        const progress = Dashboard.userData.progress || [];
+        
+        const distribution = {
+            excellent: 0,    // Grade >= 2.0
+            good: 0,         // Grade 1.5-1.99
+            passing: 0,      // Grade 1.0-1.49
+            failing: 0       // Grade < 1.0
+        };
 
-        const actualProjects = allProjects.filter(p => {
-            if (!p.object || !p.object.name) return false;
-            if (p.path && (
-                p.path.includes('piscine-js/node/') ||
-                p.path.includes('piscine-go/') ||
-                p.path.includes('bh-piscine/')
-            )) return false;
-            if (p.object.name.toLowerCase().includes('exercise')) return false;
+        progress.forEach(p => {
+            if (p.grade === null || p.grade === undefined) return;
+            
+            const grade = parseFloat(p.grade);
+            if (isNaN(grade)) return;
+            
+            if (grade >= 2.0) {
+                distribution.excellent++;
+            } else if (grade >= 1.5) {
+                distribution.good++;
+            } else if (grade >= 1.0) {
+                distribution.passing++;
+            } else {
+                distribution.failing++;
+            }
+        });
+
+        return distribution;
+    },
+
+    // Simplified project statistics
+    getProjectStats: () => {
+        const progress = Dashboard.userData.progress || [];
+        
+        // Get only actual projects (not exercises)
+        const projects = progress.filter(p => {
+            if (p.object?.type !== 'project') return false;
+            
+            const path = (p.path || '').toLowerCase();
+            const name = (p.object?.name || '').toLowerCase();
+            
+            // Exclude piscine exercises
+            if (path.includes('piscine-js/node/') || 
+                path.includes('piscine-go/') || 
+                name.includes('exercise')) return false;
+            
             return true;
         });
 
-        if (actualProjects.length === 0) {
-            projectsList.innerHTML = '<p class="text-gray-500 dark:text-gray-400 text-center py-4">No projects found</p>';
-            return;
-        }
-
+        // Get unique projects (latest attempt for each)
         const projectMap = new Map();
-        actualProjects.forEach(p => {
+        projects.forEach(p => {
             const projectName = p.object.name;
             if (!projectMap.has(projectName) ||
                 new Date(p.createdAt) > new Date(projectMap.get(projectName).createdAt)) {
@@ -696,137 +276,375 @@ const Dashboard = {
         });
 
         const uniqueProjects = Array.from(projectMap.values());
-        const sortedProjects = uniqueProjects.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+        
+        let passed = 0;
+        let failed = 0;
 
-        const projectsOverview = document.getElementById('projectsOverview');
-        if (projectsOverview) {
-            projectsOverview.textContent = `Showing ${uniqueProjects.length} actual projects (piscine exercises excluded)`;
+        uniqueProjects.forEach(p => {
+            const grade = parseFloat(p.grade);
+            if (!isNaN(grade) && grade >= 1) {
+                passed++;
+            } else {
+                failed++;
+            }
+        });
+
+        return { passed, failed, total: passed + failed, projects: uniqueProjects };
+    },
+
+    // Simplified audit ratio calculation
+    getAuditRatio: () => {
+        const transactions = Dashboard.userData.transactions || [];
+        
+        const auditUp = transactions.filter(t => t.type === 'up');
+        const auditDown = transactions.filter(t => t.type === 'down');
+
+        const doneBytes = auditUp.reduce((sum, t) => sum + Math.abs(t.amount || 0), 0);
+        const receivedBytes = auditDown.reduce((sum, t) => sum + Math.abs(t.amount || 0), 0);
+
+        const ratio = receivedBytes > 0 ? doneBytes / receivedBytes : 0;
+        
+        return {
+            ratio: parseFloat(ratio.toFixed(1)),
+            done: Math.round(doneBytes / 1000), // kB
+            received: Math.round(receivedBytes / 1000) // kB
+        };
+    },
+
+    updateProfile: () => {
+        const user = Dashboard.userData.user;
+        if (!user) return;
+
+        // Parse profile data safely
+        let profileData = {};
+        try {
+            if (typeof user.profile === 'string') {
+                profileData = JSON.parse(user.profile);
+            } else if (typeof user.profile === 'object') {
+                profileData = user.profile || {};
+            }
+        } catch (e) {
+            console.log('Could not parse profile data:', e);
         }
 
-        projectsList.innerHTML = sortedProjects.map(project => {
-            const date = new Date(project.createdAt).toLocaleDateString();
-            const time = new Date(project.createdAt).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
-
-            let status = 'FAILED';
-            let statusClass = 'bg-red-500';
-            let gradeDisplay = 'N/A';
-            let gradeClass = 'text-red-600 dark:text-red-400';
-
-            if (project.grade !== null && project.grade !== undefined) {
-                const grade = parseFloat(project.grade);
-                gradeDisplay = grade.toFixed(2);
-
-                if (!isNaN(grade) && grade >= 1) {
-                    status = 'PASSED';
-                    statusClass = 'bg-green-500';
-                    gradeClass = 'text-green-600 dark:text-green-400';
-                }
+        // Parse attrs data safely
+        let attrsData = {};
+        try {
+            if (typeof user.attrs === 'string') {
+                attrsData = JSON.parse(user.attrs);
+            } else if (typeof user.attrs === 'object') {
+                attrsData = user.attrs || {};
             }
+        } catch (e) {
+            console.log('Could not parse attrs data:', e);
+        }
 
-                return `
-                <div class="bg-gray-800/50 rounded-lg p-4 border border-gray-700 hover:bg-gray-700/50 transition-colors">
-                    <div class="flex items-start justify-between">
-                        <div class="flex items-center space-x-3">
-                            <div class="w-4 h-4 ${statusClass} rounded-full"></div>
-                            <div>
-                                <h3 class="text-lg font-semibold text-white">${project.object.name}</h3>
-                                <p class="text-purple-400 text-sm">Module Project • ID: ${project.id}</p>
-                            </div>
-                        </div>
-                        <div class="text-right">
-                            <div class="flex items-center space-x-2">
-                                <span class="text-2xl">✅</span>
-                                <span class="text-2xl font-bold ${gradeClass}">${gradeDisplay}</span>
-                            </div>
-                            <p class="text-sm text-gray-400">Grade</p>
-                            <p class="text-xs text-green-400 font-semibold">${status}</p>
-                        </div>
+        // Update basic profile elements
+        Dashboard.updateElement('userNameHeader', user.login);
+        Dashboard.updateElement('userName', user.login);
+        Dashboard.updateElement('userLogin', `@${user.login} (ID: ${user.id})`);
+        Dashboard.updateElement('userAvatar', user.login.charAt(0).toUpperCase());
+        Dashboard.updateElement('userJoinDate', `Joined ${new Date(user.createdAt).toLocaleDateString()}`);
+
+        // Update profile details
+        Dashboard.updateProfileDetails(profileData, attrsData, user);
+
+        // Update statistics
+        const totalXP = Dashboard.calculateTotalXP();
+        const comprehensiveXP = Dashboard.getComprehensiveXPBreakdown(); // Use comprehensive for XP Summary
+        const projectStats = Dashboard.getProjectStats();
+        const auditRatio = Dashboard.getAuditRatio();
+
+        // Update XP displays
+        Dashboard.updateElement('totalXP', `${totalXP.toLocaleString()} kB`);
+        Dashboard.updateElement('xpSummaryProject', comprehensiveXP.projects.toLocaleString());
+        Dashboard.updateElement('xpSummaryGo', comprehensiveXP.piscineGo.toLocaleString());
+        Dashboard.updateElement('xpSummaryJS', comprehensiveXP.piscineJS.toLocaleString());
+
+        // Update project stats
+        Dashboard.updateElement('passedProjects', projectStats.passed);
+        Dashboard.updateElement('failedProjects', projectStats.failed);
+
+        // Update audit ratio
+        Dashboard.updateElement('auditRatio', auditRatio.ratio);
+        
+        // Show/hide audit warning
+        const auditMessage = document.getElementById('auditMessage');
+        if (auditMessage) {
+            auditMessage.style.display = auditRatio.ratio < 1.0 ? 'block' : 'none';
+        }
+
+        // Update projects list
+        Dashboard.populateProjectsList(projectStats.projects);
+
+        console.log('Profile updated - Total XP:', totalXP, 'kB');
+    },
+
+    // Helper function to safely update elements
+    updateElement: (id, content) => {
+        const element = document.getElementById(id);
+        if (element) {
+            element.textContent = content;
+        }
+    },
+
+    // Get only successfully completed projects for the history section
+    getAllCompletedAchievements: () => {
+        const progress = Dashboard.userData.progress || [];
+        
+        const achievements = [];
+        
+        // Get completed module projects
+        const moduleProjects = progress.filter(p => {
+            if (p.object?.type !== 'project') return false;
+            
+            const path = (p.path || '').toLowerCase();
+            const name = (p.object?.name || '').toLowerCase();
+            
+            // Exclude piscine exercises but include main piscine completion
+            if (path.includes('piscine-js/node/') || 
+                path.includes('piscine-go/') || 
+                name.includes('exercise')) return false;
+            
+            // Only include projects with grade >= 1.0 (passed)
+            const grade = parseFloat(p.grade);
+            return !isNaN(grade) && grade >= 1.0 && p.isDone === true;
+        });
+
+        // Add module projects to achievements
+        moduleProjects.forEach(project => {
+            const path = (project.path || '').toLowerCase();
+            let category = 'Module Project';
+            let icon = 'project';
+            let color = 'green';
+            
+            // Special handling for piscine-js completion
+            if (path.includes('piscine-js') && !path.includes('piscine-js/')) {
+                category = 'JavaScript Piscine';
+                icon = 'piscine';
+                color = 'yellow';
+            }
+            
+            achievements.push({
+                ...project,
+                category,
+                icon,
+                color,
+                type: 'project'
+            });
+        });
+
+        // Look for piscine completions in XP transactions
+        const transactions = Dashboard.userData.transactions || [];
+        const piscineCompletions = new Map();
+
+        transactions.forEach(t => {
+            if (t.type !== 'xp' || !t.amount) return;
+            
+            const path = (t.path || '').toLowerCase();
+            
+            // Detect piscine completions
+            if (path === '/bahrain/bh-module/piscine-js') {
+                piscineCompletions.set('piscine-js', {
+                    name: 'JavaScript Piscine',
+                    path: t.path,
+                    createdAt: t.createdAt,
+                    amount: t.amount,
+                    category: 'JavaScript Piscine',
+                    icon: 'piscine',
+                    color: 'yellow',
+                    type: 'piscine'
+                });
+            }
+            
+            if (path.includes('piscine-go') || path.includes('bh-piscine')) {
+                piscineCompletions.set('piscine-go', {
+                    name: 'Go Piscine',
+                    path: t.path,
+                    createdAt: t.createdAt,
+                    amount: t.amount,
+                    category: 'Go Piscine',
+                    icon: 'piscine',
+                    color: 'blue',
+                    type: 'piscine'
+                });
+            }
+        });
+
+        // Add piscine completions to achievements
+        piscineCompletions.forEach(piscine => {
+            achievements.push(piscine);
+        });
+
+        // Remove duplicates and get latest attempt for each
+        const achievementMap = new Map();
+        achievements.forEach(achievement => {
+            const key = achievement.object?.name || achievement.name;
+            if (!achievementMap.has(key) ||
+                new Date(achievement.createdAt) > new Date(achievementMap.get(key).createdAt)) {
+                achievementMap.set(key, achievement);
+            }
+        });
+
+        return Array.from(achievementMap.values());
+    },
+
+    updateProfileDetails: (profileData, attrsData, user) => {
+        const profileHeaderDetails = document.getElementById('profileHeaderDetails');
+        if (!profileHeaderDetails) return;
+
+        let detailsHTML = '<div class="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">';
+
+        // Contact Information - get email from attrs
+        detailsHTML += `
+            <div class="space-y-2">
+                <h4 class="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-2 flex items-center">
+                    <span class="mr-2">📧</span>Contact Information
+                </h4>
+                <div class="space-y-1">
+                    <div class="text-sm">
+                        <span class="text-gray-600 dark:text-gray-400">Email:</span>
+                        <span class="text-gray-900 dark:text-white ml-2 font-medium">${attrsData.email || 'Not provided'}</span>
                     </div>
+                    <div class="text-sm">
+                        <span class="text-gray-600 dark:text-gray-400">Campus:</span>
+                        <span class="text-gray-900 dark:text-white ml-2 font-medium">${user.campus || 'Not specified'}</span>
+                    </div>
+                    <div class="text-sm">
+                        <span class="text-gray-600 dark:text-gray-400">Phone:</span>
+                        <span class="text-gray-900 dark:text-white ml-2 font-medium">${attrsData.PhoneNumber || 'Not provided'}</span>
+                    </div>
+                </div>
+            </div>
+        `;
 
-                    <div class="mt-3 space-y-1">
-                        <div class="text-sm text-gray-400">
-                            <span class="font-medium">Path:</span>
+        // Personal Information - get from attrs
+        if (attrsData.firstName || attrsData.lastName) {
+            detailsHTML += `
+                <div class="space-y-2">
+                    <h4 class="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-2 flex items-center">
+                        <span class="mr-2">👤</span>Personal Information
+                    </h4>
+                    <div class="space-y-1">
+                        <div class="text-sm">
+                            <span class="text-gray-600 dark:text-gray-400">Full Name:</span>
+                            <span class="text-gray-900 dark:text-white ml-2 font-medium">${attrsData.firstName || ''} ${attrsData.lastName || ''}</span>
                         </div>
-                        <div class="bg-gray-900/50 rounded px-3 py-1">
-                            <code class="text-sm text-gray-300">${project.path}</code>
+                        <div class="text-sm">
+                            <span class="text-gray-600 dark:text-gray-400">Date of Birth:</span>
+                            <span class="text-gray-900 dark:text-white ml-2 font-medium">${attrsData.dateOfBirth ? new Date(attrsData.dateOfBirth).toLocaleDateString() : 'Not provided'}</span>
                         </div>
-                        <div class="text-sm text-gray-400 mt-2">
-                            <span class="font-medium">Completed:</span>
-                            <span class="float-right">${date} at ${time}</span>
+                        <div class="text-sm">
+                            <span class="text-gray-600 dark:text-gray-400">Country:</span>
+                            <span class="text-gray-900 dark:text-white ml-2 font-medium">${attrsData.country || 'Not provided'}</span>
                         </div>
                     </div>
                 </div>
             `;
-              }).join('');
+        }
+
+        detailsHTML += '</div>';
+        profileHeaderDetails.innerHTML = detailsHTML;
     },
 
-    populateProgressList: () => {
-        const progress = Dashboard.userData.progress || [];
+    populateProjectsList: (projects = []) => {
         const progressList = document.getElementById('progressList');
-
-        if (!progressList) {
+        if (!progressList) return;
+    
+        // Get all completed achievements
+        const completedAchievements = Dashboard.getAllCompletedAchievements();
+    
+        if (completedAchievements.length === 0) {
+            progressList.innerHTML = '<p class="text-gray-500 dark:text-gray-400 text-center py-4">No completed achievements yet</p>';
             return;
         }
-
-        if (progress.length === 0) {
-            progressList.innerHTML = '<p class="text-gray-500 dark:text-gray-400 text-center py-4">No progress data found</p>';
-            return;
-        }
-
-        let filteredProgress = progress;
-        if (Dashboard.currentFilter !== 'all') {
-            filteredProgress = progress.filter(item => item.object?.type === Dashboard.currentFilter);
-        }
-
-        if (filteredProgress.length === 0) {
-            progressList.innerHTML = '<p class="text-gray-500 dark:text-gray-400 text-center py-4">No data found for this filter</p>';
-            return;
-        }
-
-        const recentProgress = [...filteredProgress]
-            .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
-            .slice(0, 20);
-
-        progressList.innerHTML = recentProgress.map(item => {
-            const date = new Date(item.createdAt).toLocaleDateString();
-            const time = new Date(item.createdAt).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
-            const pathParts = item.path.split('/');
-            const exercise = pathParts[pathParts.length - 1];
-            const isPassed = item.grade >= 1;
-            const isProject = item.object?.type === 'project';
-
-            let gradeDisplay = item.grade;
-            if (item.grade === null || item.grade === undefined) {
-                gradeDisplay = 'N/A';
-            } else if (typeof item.grade === 'number') {
-                gradeDisplay = item.grade.toFixed(2);
+    
+        const sortedAchievements = completedAchievements.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    
+        progressList.innerHTML = sortedAchievements.map(achievement => {
+            const date = new Date(achievement.createdAt).toLocaleDateString();
+            const time = new Date(achievement.createdAt).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
+            
+            const name = achievement.object?.name || achievement.name;
+            const path = achievement.path;
+            
+            // Handle different achievement types
+            let score, scoreLabel, gradientColors, borderColor, badgeColor, badgeTextColor;
+            
+            if (achievement.type === 'piscine') {
+                score = `${Math.round(achievement.amount / 1000)} kB`;
+                scoreLabel = 'XP Earned';
+                
+                if (achievement.color === 'yellow') {
+                    gradientColors = 'from-yellow-50 to-orange-50 dark:from-yellow-900/20 dark:to-orange-900/20';
+                    borderColor = 'border-yellow-200 dark:border-yellow-800';
+                    badgeColor = 'bg-yellow-100 dark:bg-yellow-900';
+                    badgeTextColor = 'text-yellow-700 dark:text-yellow-300';
+                } else {
+                    gradientColors = 'from-blue-50 to-cyan-50 dark:from-blue-900/20 dark:to-cyan-900/20';
+                    borderColor = 'border-blue-200 dark:border-blue-800';
+                    badgeColor = 'bg-blue-100 dark:bg-blue-900';
+                    badgeTextColor = 'text-blue-700 dark:text-blue-300';
+                }
+            } else {
+                score = parseFloat(achievement.grade).toFixed(2);
+                scoreLabel = 'Final Score';
+                gradientColors = 'from-green-50 to-emerald-50 dark:from-green-900/20 dark:to-emerald-900/20';
+                borderColor = 'border-green-200 dark:border-green-800';
+                badgeColor = 'bg-green-100 dark:bg-green-900';
+                badgeTextColor = 'text-green-700 dark:text-green-300';
             }
-
-            let typeClass = 'bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300';
-            if (isProject) typeClass = 'bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300';
-            else if (item.object?.type === 'exam') typeClass = 'bg-orange-100 dark:bg-orange-900/30 text-orange-700 dark:text-orange-300';
-            else if (item.object?.type === 'interview') typeClass = 'bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-300';
-
-           return `
-                <div class="flex items-center justify-between p-3 bg-gray-50 dark:bg-gray-700/50 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors">
-                    <div class="flex-1">
-                        <div class="flex items-center space-x-2">
-                            <div class="w-3 h-3 ${isPassed ? 'bg-green-500' : 'bg-red-500'} rounded-full"></div>
-                            <span class="font-medium text-gray-900 dark:text-white">${item.object?.name || exercise}</span>
-                            <span class="text-xs px-2 py-1 rounded-full ${typeClass}">${item.object?.type || 'unknown'}</span>
-                            <span class="text-xs text-gray-500 dark:text-gray-400">ID: ${item.id}</span>
+            
+            // Choose appropriate icon
+            let iconSvg;
+            if (achievement.icon === 'piscine') {
+                iconSvg = `<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.746 0 3.332.477 4.5 1.253v13C19.832 18.477 18.246 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path>`;
+            } else {
+                iconSvg = `<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path>`;
+            }
+            
+            return `
+                <div class="bg-gradient-to-r ${gradientColors} rounded-lg p-6 border ${borderColor} hover:shadow-lg transition-all duration-300">
+                    <div class="flex items-start justify-between">
+                        <div class="flex items-start space-x-4">
+                            <div class="w-12 h-12 bg-gradient-to-br ${achievement.color === 'yellow' ? 'from-yellow-500 to-orange-600' : achievement.color === 'blue' ? 'from-blue-500 to-cyan-600' : 'from-green-500 to-emerald-600'} rounded-xl flex items-center justify-center shadow-lg">
+                                <svg class="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    ${iconSvg}
+                                </svg>
+                            </div>
+                            <div class="flex-1">
+                                <h3 class="text-xl font-bold text-gray-900 dark:text-white mb-1">${name}</h3>
+                                <p class="${achievement.color === 'yellow' ? 'text-yellow-600 dark:text-yellow-400' : achievement.color === 'blue' ? 'text-blue-600 dark:text-blue-400' : 'text-green-600 dark:text-green-400'} text-sm font-medium mb-2">
+                                    Completed Successfully${achievement.type === 'project' ? ` • Score: ${score}` : ` • Earned: ${score}`}
+                                </p>
+                                <div class="text-sm text-gray-600 dark:text-gray-400">
+                                    <div class="flex items-center space-x-4">
+                                        <span>${date} at ${time}</span>
+                                        <span class="${badgeColor} ${badgeTextColor} px-2 py-1 rounded-full text-xs font-medium">
+                                            ${achievement.category}
+                                        </span>
+                                    </div>
+                                </div>
+                            </div>
                         </div>
-                        <p class="text-xs text-gray-600 dark:text-gray-400 mt-1">${item.path}</p>
-                        <p class="text-xs text-gray-500 dark:text-gray-500 mt-1">${date} at ${time}</p>
+                        <div class="text-right">
+                            <div class="text-2xl font-bold ${achievement.color === 'yellow' ? 'text-yellow-600 dark:text-yellow-400' : achievement.color === 'blue' ? 'text-blue-600 dark:text-blue-400' : 'text-green-600 dark:text-green-400'} mb-1">${score}</div>
+                            <div class="text-xs text-gray-500 dark:text-gray-400">${scoreLabel}</div>
+                        </div>
                     </div>
-                    <div class="text-right">
-                        <span class="font-bold ${isPassed ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}">${gradeDisplay}</span>
-                        <p class="text-xs text-gray-500 dark:text-gray-400">Grade</p>
+                    
+                    <div class="mt-4 pt-4 border-t ${borderColor}">
+                        <div class="text-sm text-gray-600 dark:text-gray-400">
+                            <span class="font-medium">Path:</span>
+                        </div>
+                        <div class="${achievement.color === 'yellow' ? 'bg-yellow-100 dark:bg-yellow-900/30' : achievement.color === 'blue' ? 'bg-blue-100 dark:bg-blue-900/30' : 'bg-green-100 dark:bg-green-900/30'} rounded-lg px-3 py-2 mt-1">
+                            <code class="text-sm ${achievement.color === 'yellow' ? 'text-yellow-700 dark:text-yellow-300' : achievement.color === 'blue' ? 'text-blue-700 dark:text-blue-300' : 'text-green-700 dark:text-green-300'}">${path}</code>
+                        </div>
                     </div>
                 </div>
             `;
         }).join('');
-    }
+    },
 };
 
 window.Dashboard = Dashboard;
