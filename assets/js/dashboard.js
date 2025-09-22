@@ -8,50 +8,52 @@ const Dashboard = {
             const userId = Auth.currentUser['https://hasura.io/jwt/claims']['x-hasura-user-id'];
             console.log('User ID from JWT:', userId);
 
-            // Combined query to reduce API calls
             const mainQuery = `
-                query($userId: Int!) {
-                    user(where: {id: {_eq: $userId}}) {
-                        id
-                        login
-                        profile
-                        attrs
-                        createdAt
-                        campus
-                    }
-                    
-                    transaction(
-                        where: { 
-                            userId: { _eq: $userId }
-                            type: { _in: ["xp", "up", "down"] }
-                        }
-                        order_by: { createdAt: desc }
-                    ) {
-                        id
-                        type
-                        amount
-                        createdAt
-                        path
-                        objectId
-                    }
-                    
-                    progress(
-                        where: { 
-                            userId: { _eq: $userId }
-                            object: { type: { _in: ["project", "exercise", "exam"] } }
-                        }
-                    ) {
-                        id
-                        grade
-                        isDone
-                        createdAt
-                        path
-                        object {
-                            name
-                            type
-                        }
-                    }
-                }
+              query($userId: Int!) {
+    user(where: {id: {_eq: $userId}}) {
+        id
+        login
+        profile
+        attrs
+        createdAt
+        campus
+        auditRatio
+        totalUp
+        totalDown
+    }
+    
+    transaction(
+        where: { 
+            userId: { _eq: $userId }
+            type: { _in: ["xp", "up", "down"] }
+        }
+        order_by: { createdAt: desc }
+    ) {
+        id
+        type
+        amount
+        createdAt
+        path
+        objectId
+    }
+    
+    progress(
+        where: { 
+            userId: { _eq: $userId }
+            object: { type: { _in: ["project", "exercise", "exam"] } }
+        }
+    ) {
+        id
+        grade
+        isDone
+        createdAt
+        path
+        object {
+            name
+            type
+        }
+    }
+}
             `;
 
             const result = await Auth.client.query(mainQuery, { userId: parseInt(userId) });
@@ -64,7 +66,6 @@ const Dashboard = {
 
             Dashboard.updateProfile();
             
-            // Only generate charts if Charts module exists
             if (typeof Charts !== 'undefined') {
                 Charts.generateCharts();
             }
@@ -79,7 +80,6 @@ const Dashboard = {
         }
     },
 
-    // Fixed XP calculation - exclude ALL piscine-js individual exercises
     calculateTotalXP: () => {
         const transactions = Dashboard.userData.transactions || [];
         
@@ -94,13 +94,11 @@ const Dashboard = {
             
             const path = (t.path || '').toLowerCase();
             
-            // EXCLUDE: All piscine-go related transactions
             if (path.includes('piscine-go') || path.includes('bh-piscine')) {
                 excludedTransactions.push({path: t.path, amount: t.amount, reason: 'piscine-go/bh-piscine'});
                 return;
             }
             
-            // EXCLUDE: All individual piscine-js exercises (node/, async/, object/, etc.)
             if (path.includes('piscine-js/') && 
                 (path.includes('/node/') || 
                  path.includes('/async/') || 
@@ -114,19 +112,16 @@ const Dashboard = {
                 return;
             }
             
-            // INCLUDE: Main module projects (but not piscine exercises within them)
             if (path.includes('bh-module/') && !path.includes('piscine-js/')) {
                 validTransactions.push({path: t.path, amount: t.amount, reason: 'bh-module project'});
                 return;
             }
             
-            // INCLUDE: Main piscine-js completion only (exact path match)
             if (path === '/bahrain/bh-module/piscine-js') {
                 validTransactions.push({path: t.path, amount: t.amount, reason: 'piscine-js completion'});
                 return;
             }
             
-            // INCLUDE: Exam exercises
             if (path.includes('/exam/')) {
                 validTransactions.push({path: t.path, amount: t.amount, reason: 'exam exercise'});
                 return;
@@ -159,7 +154,6 @@ const Dashboard = {
         return totalKB;
     },
 
-    // Comprehensive XP breakdown - shows ALL earned XP by category (different from official total)
     getComprehensiveXPBreakdown: () => {
         const transactions = Dashboard.userData.transactions || [];
         
@@ -170,7 +164,6 @@ const Dashboard = {
             exams: 0
         };
 
-        // Include ALL XP transactions for comprehensive view
         transactions.forEach(t => {
             if (t.type !== 'xp' || !t.amount) return;
             
@@ -205,7 +198,6 @@ const Dashboard = {
         return breakdown;
     },
 
-    // Helper function to format numbers with K notation
     formatNumberShort: (num) => {
         if (num >= 1000000) {
             return (num / 1000000).toFixed(1) + 'M';
@@ -215,7 +207,6 @@ const Dashboard = {
         return num.toString();
     },
 
-    // Get skills distribution data for charts
     getSkillsDistribution: () => {
         const progress = Dashboard.userData.progress || [];
         
@@ -246,7 +237,6 @@ const Dashboard = {
         return distribution;
     },
 
-    // Simplified project statistics
     getProjectStats: () => {
         const progress = Dashboard.userData.progress || [];
         
@@ -265,7 +255,6 @@ const Dashboard = {
             return true;
         });
 
-        // Get unique projects (latest attempt for each)
         const projectMap = new Map();
         projects.forEach(p => {
             const projectName = p.object.name;
@@ -292,30 +281,44 @@ const Dashboard = {
         return { passed, failed, total: passed + failed, projects: uniqueProjects };
     },
 
-    // Simplified audit ratio calculation
-    getAuditRatio: () => {
-        const transactions = Dashboard.userData.transactions || [];
-        
-        const auditUp = transactions.filter(t => t.type === 'up');
-        const auditDown = transactions.filter(t => t.type === 'down');
+getAuditRatio: () => {
+    const transactions = Dashboard.userData.transactions || [];
+    
+    const auditUp = transactions.filter(t => t.type === 'up');
+    const auditDown = transactions.filter(t => t.type === 'down');
 
-        const doneBytes = auditUp.reduce((sum, t) => sum + Math.abs(t.amount || 0), 0);
-        const receivedBytes = auditDown.reduce((sum, t) => sum + Math.abs(t.amount || 0), 0);
+    const doneBytes = auditUp.reduce((sum, t) => sum + Math.abs(t.amount || 0), 0);
+    const receivedBytes = auditDown.reduce((sum, t) => sum + Math.abs(t.amount || 0), 0);
 
-        const ratio = receivedBytes > 0 ? doneBytes / receivedBytes : 0;
+    const ratio = receivedBytes > 0 ? doneBytes / receivedBytes : 0;
+    
+    let formattedRatio;
+    if (ratio < 1) {
+        // Keep as decimal for ratios below 1
+        formattedRatio = parseFloat(ratio.toFixed(1));
+    } else {
+        const rounded = Math.round(ratio);
+        const difference = Math.abs(ratio - rounded);
         
-        return {
-            ratio: parseFloat(ratio.toFixed(1)),
-            done: Math.round(doneBytes / 1000), // kB
-            received: Math.round(receivedBytes / 1000) // kB
-        };
-    },
+        // Only round if the difference is very small (less than 0.05)
+        if (difference < 0.05) {
+            formattedRatio = rounded;
+        } else {
+            formattedRatio = parseFloat(ratio.toFixed(1));
+        }
+    }
+    
+    return {
+        ratio: formattedRatio,
+        done: Math.round(doneBytes / 1000), // kB
+        received: Math.round(receivedBytes / 1000) // kB
+    };
+},
 
     updateProfile: () => {
         const user = Dashboard.userData.user;
         if (!user) return;
 
-        // Parse profile data safely
         let profileData = {};
         try {
             if (typeof user.profile === 'string') {
@@ -327,7 +330,6 @@ const Dashboard = {
             console.log('Could not parse profile data:', e);
         }
 
-        // Parse attrs data safely
         let attrsData = {};
         try {
             if (typeof user.attrs === 'string') {
@@ -339,35 +341,38 @@ const Dashboard = {
             console.log('Could not parse attrs data:', e);
         }
 
-        // Update basic profile elements
         Dashboard.updateElement('userNameHeader', user.login);
         Dashboard.updateElement('userName', user.login);
         Dashboard.updateElement('userLogin', `@${user.login} (ID: ${user.id})`);
         Dashboard.updateElement('userAvatar', user.login.charAt(0).toUpperCase());
         Dashboard.updateElement('userJoinDate', `Joined ${new Date(user.createdAt).toLocaleDateString()}`);
 
-        // Update profile details
         Dashboard.updateProfileDetails(profileData, attrsData, user);
 
-        // Update statistics
         const totalXP = Dashboard.calculateTotalXP();
         const comprehensiveXP = Dashboard.getComprehensiveXPBreakdown(); // Use comprehensive for XP Summary
         const projectStats = Dashboard.getProjectStats();
-        const auditRatio = Dashboard.getAuditRatio();
 
-        // Update XP displays
         Dashboard.updateElement('totalXP', `${totalXP.toLocaleString()} kB`);
         Dashboard.updateElement('xpSummaryProject', comprehensiveXP.projects.toLocaleString());
         Dashboard.updateElement('xpSummaryGo', comprehensiveXP.piscineGo.toLocaleString());
         Dashboard.updateElement('xpSummaryJS', comprehensiveXP.piscineJS.toLocaleString());
 
-        // Update project stats
         Dashboard.updateElement('passedProjects', projectStats.passed);
         Dashboard.updateElement('failedProjects', projectStats.failed);
 
-        // Update audit ratio
-        Dashboard.updateElement('auditRatio', auditRatio.ratio);
-        
+// Update audit ratio 
+let auditRatioValue;
+if (user.auditRatio !== undefined) {
+    // Use the direct audit ratio from user data and round to 1 decimal place
+    auditRatioValue = Math.round(user.auditRatio * 10) / 10;
+    Dashboard.updateElement('auditRatio', auditRatioValue);
+} else {
+    // Fall back to calculated ratio
+    const auditRatio = Dashboard.getAuditRatio();
+    auditRatioValue = Math.round(auditRatio.ratio * 10) / 10;
+    Dashboard.updateElement('auditRatio', auditRatioValue);
+}     
         // Show/hide audit warning
         const auditMessage = document.getElementById('auditMessage');
         if (auditMessage) {
@@ -380,7 +385,6 @@ const Dashboard = {
         console.log('Profile updated - Total XP:', totalXP, 'kB');
     },
 
-    // Helper function to safely update elements
     updateElement: (id, content) => {
         const element = document.getElementById(id);
         if (element) {
@@ -388,37 +392,31 @@ const Dashboard = {
         }
     },
 
-    // Get only successfully completed projects for the history section
     getAllCompletedAchievements: () => {
         const progress = Dashboard.userData.progress || [];
         
         const achievements = [];
         
-        // Get completed module projects
         const moduleProjects = progress.filter(p => {
             if (p.object?.type !== 'project') return false;
             
             const path = (p.path || '').toLowerCase();
             const name = (p.object?.name || '').toLowerCase();
             
-            // Exclude piscine exercises but include main piscine completion
             if (path.includes('piscine-js/node/') || 
                 path.includes('piscine-go/') || 
                 name.includes('exercise')) return false;
             
-            // Only include projects with grade >= 1.0 (passed)
             const grade = parseFloat(p.grade);
             return !isNaN(grade) && grade >= 1.0 && p.isDone === true;
         });
 
-        // Add module projects to achievements
         moduleProjects.forEach(project => {
             const path = (project.path || '').toLowerCase();
             let category = 'Module Project';
             let icon = 'project';
             let color = 'green';
             
-            // Special handling for piscine-js completion
             if (path.includes('piscine-js') && !path.includes('piscine-js/')) {
                 category = 'JavaScript Piscine';
                 icon = 'piscine';
@@ -434,7 +432,6 @@ const Dashboard = {
             });
         });
 
-        // Look for piscine completions in XP transactions
         const transactions = Dashboard.userData.transactions || [];
         const piscineCompletions = new Map();
 
@@ -443,7 +440,6 @@ const Dashboard = {
             
             const path = (t.path || '').toLowerCase();
             
-            // Detect piscine completions
             if (path === '/bahrain/bh-module/piscine-js') {
                 piscineCompletions.set('piscine-js', {
                     name: 'JavaScript Piscine',
@@ -471,12 +467,10 @@ const Dashboard = {
             }
         });
 
-        // Add piscine completions to achievements
         piscineCompletions.forEach(piscine => {
             achievements.push(piscine);
         });
 
-        // Remove duplicates and get latest attempt for each
         const achievementMap = new Map();
         achievements.forEach(achievement => {
             const key = achievement.object?.name || achievement.name;
@@ -495,7 +489,6 @@ const Dashboard = {
 
         let detailsHTML = '<div class="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">';
 
-        // Contact Information - get email from attrs
         detailsHTML += `
             <div class="space-y-2">
                 <h4 class="text-sm font-semibold text-gray-700 dark:text-gray-300 mb-2 flex items-center">
@@ -518,7 +511,6 @@ const Dashboard = {
             </div>
         `;
 
-        // Personal Information - get from attrs
         if (attrsData.firstName || attrsData.lastName) {
             detailsHTML += `
                 <div class="space-y-2">
@@ -551,7 +543,6 @@ const Dashboard = {
         const progressList = document.getElementById('progressList');
         if (!progressList) return;
     
-        // Get all completed achievements
         const completedAchievements = Dashboard.getAllCompletedAchievements();
     
         if (completedAchievements.length === 0) {
@@ -568,7 +559,6 @@ const Dashboard = {
             const name = achievement.object?.name || achievement.name;
             const path = achievement.path;
             
-            // Handle different achievement types
             let score, scoreLabel, gradientColors, borderColor, badgeColor, badgeTextColor;
             
             if (achievement.type === 'piscine') {
@@ -595,7 +585,6 @@ const Dashboard = {
                 badgeTextColor = 'text-green-700 dark:text-green-300';
             }
             
-            // Choose appropriate icon
             let iconSvg;
             if (achievement.icon === 'piscine') {
                 iconSvg = `<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.746 0 3.332.477 4.5 1.253v13C19.832 18.477 18.246 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"></path>`;
