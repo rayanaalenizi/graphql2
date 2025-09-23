@@ -76,65 +76,92 @@ const Auth = {
         }
     },
 
-    logout: () => {
-        Auth.authToken = null;
-        Auth.currentUser = null;
-        
-        if (typeof Dashboard !== 'undefined') {
-            Dashboard.userData = {};
+    initPageProtection: () => {
+    // Prevent back button access to protected pages after logout
+    window.addEventListener('pageshow', (event) => {
+        // Handle browser cache (back/forward cache)
+        if (event.persisted) {
+            Auth.checkExistingLogin();
         }
-        
-        localStorage.removeItem('authToken');
-        localStorage.removeItem('loginTime');
-        
-       
-        window.location.href = 'login.html';
-    },
+    });
+    
+    // Handle browser back/forward buttons
+    window.addEventListener('popstate', (event) => {
+        const savedToken = localStorage.getItem('authToken');
+        if (!savedToken && window.location.pathname.includes('chart.html')) {
+            window.location.replace('login.html');
+        }
+    });
+    
+    // Additional check for when page becomes visible again
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) {
+            const savedToken = localStorage.getItem('authToken');
+            if (!savedToken && window.location.pathname.includes('chart.html')) {
+                window.location.replace('login.html');
+            }
+        }
+    });
+},
+logout: () => {
+    Auth.authToken = null;
+    Auth.currentUser = null;
+    
+    if (typeof Dashboard !== 'undefined') {
+        Dashboard.userData = {};
+    }
+    
+    // Clear all authentication data
+    localStorage.removeItem('authToken');
+    localStorage.removeItem('loginTime');
+    localStorage.clear(); // Clear any other stored data
+    sessionStorage.clear(); // Clear session data
+    
+    // Clear browser history and redirect to login
+    window.history.replaceState(null, null, 'login.html');
+    window.location.replace('login.html');
+},
 
  
-    checkExistingLogin: () => {
-        const savedToken = localStorage.getItem('authToken');
-        const loginTime = localStorage.getItem('loginTime');
+   checkExistingLogin: () => {
+    const savedToken = localStorage.getItem('authToken');
+    const loginTime = localStorage.getItem('loginTime');
+    
+    if (savedToken && loginTime) {
+        const tokenAge = Date.now() - parseInt(loginTime);
+        const maxAge = 24 * 60 * 60 * 1000; // 24 hours
         
-        if (savedToken && loginTime) {
-           
-            const tokenAge = Date.now() - parseInt(loginTime);
-            const maxAge = 24 * 60 * 60 * 1000; // 24 hours
+        if (tokenAge < maxAge) {
+            Auth.authToken = savedToken;
             
-            if (tokenAge < maxAge) {
-                Auth.authToken = savedToken;
+            try {
+                const payload = JSON.parse(atob(savedToken.split('.')[1]));
+                Auth.currentUser = payload;
                 
-                try {
-                    const payload = JSON.parse(atob(savedToken.split('.')[1]));
-                    Auth.currentUser = payload;
-                    
-                    Auth.initializeClient();
-                    
-                    if (window.location.pathname.includes('chart.html') && typeof Dashboard !== 'undefined') {
-                        Dashboard.loadUserData().then(() => {
-                            console.log('Auto-login successful');
-                        }).catch(error => {
-                            console.error('Auto-login failed:', error);
-                            Auth.logout(); 
-                        });
-                    } else if (window.location.pathname.includes('login.html')) {
-                       
-                        window.location.href = 'chart.html';
-                    }
-                    
-                } catch (error) {
-                    console.error('Invalid saved token:', error);
-                    Auth.logout(); 
+                Auth.initializeClient();
+                
+                if (window.location.pathname.includes('chart.html') && typeof Dashboard !== 'undefined') {
+                    Dashboard.loadUserData().then(() => {
+                        console.log('Auto-login successful');
+                    }).catch(error => {
+                        console.error('Auto-login failed:', error);
+                        Auth.logout(); 
+                    });
+                } else if (window.location.pathname.includes('login.html')) {
+                    window.location.replace('chart.html'); // Use replace instead of href
                 }
-            } else {
-            
-                Auth.logout();
+                
+            } catch (error) {
+                console.error('Invalid saved token:', error);
+                Auth.logout(); 
             }
-        } else if (window.location.pathname.includes('chart.html')) {
-  
-            window.location.href = 'login.html';
+        } else {
+            Auth.logout();
         }
-    },
+    } else if (window.location.pathname.includes('chart.html')) {
+        window.location.replace('login.html'); // Use replace instead of href
+    }
+},
 
     confirmLogout: () => {
         Utils.showConfirmDialog('Are you sure you want to logout?', () => {
@@ -167,6 +194,18 @@ class GraphQLClient {
     }
 }
 
+// Initialize page protection when DOM is loaded
+document.addEventListener('DOMContentLoaded', () => {
+    Auth.initPageProtection();
+    Auth.checkExistingLogin();
+});
 
+// Also run immediately in case DOMContentLoaded already fired
+if (document.readyState === 'loading') {
+    // Document is still loading
+} else {
+    // Document is already loaded
+    Auth.initPageProtection();
+}
 window.Auth = Auth;
 window.GraphQLClient = GraphQLClient;
